@@ -30,6 +30,11 @@ const piLifecycleOutputPath = "structured_output"
 // there would not prove that generation was schema-constrained.
 var piStrictOutputMinVersion = [3]int{0, 82, 0}
 
+// Pi's actionable agent_before_settle boundary was introduced in 0.87.0. From
+// there the output extension reminds a model that stopped without the output
+// tool once and continues the same run, before the adapter's cold rerun.
+var piSettleReminderMinVersion = [3]int{0, 87, 0}
+
 // piStrictUnsupported is the error pi-ai raises before any request is sent
 // when the selected provider/model (or this schema) cannot take a
 // strict=require JSON-schema tool.
@@ -122,9 +127,17 @@ func piToolRestrictionArg(args []string) string {
 	return ""
 }
 
-// piVersionSupportsStrictOutput compares a semantic version with the strict
-// output minimum, ordering a prerelease before its own release.
 func piVersionSupportsStrictOutput(version string) bool {
+	return piVersionAtLeast(version, piStrictOutputMinVersion)
+}
+
+func piVersionSupportsSettleReminder(version string) bool {
+	return piVersionAtLeast(version, piSettleReminderMinVersion)
+}
+
+// piVersionAtLeast compares a semantic version with a minimum, ordering a
+// prerelease before its own release.
+func piVersionAtLeast(version string, minimum [3]int) bool {
 	version, _, _ = strings.Cut(strings.TrimPrefix(version, "v"), "+")
 	core, _, prerelease := strings.Cut(version, "-")
 	parts := strings.Split(core, ".")
@@ -136,8 +149,8 @@ func piVersionSupportsStrictOutput(version string) bool {
 		if err != nil || n < 0 {
 			return false
 		}
-		if n != piStrictOutputMinVersion[i] {
-			return n > piStrictOutputMinVersion[i]
+		if n != minimum[i] {
+			return n > minimum[i]
 		}
 	}
 	return !prerelease
@@ -200,7 +213,7 @@ func piStrictToolSchema(value any) any {
 	return declared
 }
 
-func preparePiOutput(schema json.RawMessage) (string, func(), error) {
+func preparePiOutput(schema json.RawMessage, settleReminder bool) (string, func(), error) {
 	if len(schema) == 0 {
 		return "", func() {}, nil
 	}
@@ -223,7 +236,10 @@ func preparePiOutput(schema json.RawMessage) (string, func(), error) {
 		return "", nil, fmt.Errorf("pi output extension: %w", err)
 	}
 	cleanup := func() { _ = os.Remove(f.Name()) }
-	source := strings.Replace(piOutputExtension, "__NO_MISTAKES_SCHEMA__", string(parameters), 1)
+	// Fill the template's own placeholder before the schema text can bring a
+	// copy of it.
+	source := strings.Replace(piOutputExtension, "__NO_MISTAKES_SETTLE_REMINDER__", strconv.FormatBool(settleReminder), 1)
+	source = strings.Replace(source, "__NO_MISTAKES_SCHEMA__", string(parameters), 1)
 	_, writeErr := f.WriteString(source)
 	closeErr := f.Close()
 	if writeErr != nil || closeErr != nil {

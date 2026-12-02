@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -239,7 +241,7 @@ func TestPiAgent_ProviderWithoutStrictToolsFallsBackToThePromptPath(t *testing.T
 
 func TestPreparePiOutputKeepsTheSchemaContract(t *testing.T) {
 	schema := json.RawMessage(`{"type":"object","properties":{"required":{"type":"string","enum":["yes","no"]},"optional":{"type":"array","items":{"type":"integer"}}},"required":["required"]}`)
-	path, cleanup, err := preparePiOutput(schema)
+	path, cleanup, err := preparePiOutput(schema, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,12 +284,12 @@ func TestPreparePiOutputKeepsTheSchemaContract(t *testing.T) {
 }
 
 func TestPreparePiOutputWithoutSchemaCreatesNothing(t *testing.T) {
-	path, cleanup, err := preparePiOutput(nil)
+	path, cleanup, err := preparePiOutput(nil, false)
 	if err != nil || path != "" || cleanup == nil {
 		t.Fatalf("empty schema: %q %v", path, err)
 	}
 	cleanup()
-	if _, _, err := preparePiOutput(json.RawMessage(`not json`)); err == nil {
+	if _, _, err := preparePiOutput(json.RawMessage(`not json`), false); err == nil {
 		t.Fatal("malformed schema accepted")
 	}
 }
@@ -390,7 +392,7 @@ func TestPreparePiOutputDeclaresAStrictValidSchema(t *testing.T) {
 		},
 		"required": ["findings"]
 	}`)
-	path, cleanup, err := preparePiOutput(schema)
+	path, cleanup, err := preparePiOutput(schema, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,5 +474,256 @@ func TestPiParser_OnlyAcceptsTheFinalSuccessfulTerminatingOutput(t *testing.T) {
 				t.Fatalf("output = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPiVersionSupportsSettleReminder(t *testing.T) {
+	for version, want := range map[string]bool{
+		"0.87.0": true, "v0.87.0": true, "0.87.1": true, "1.7.0": true, "0.88.0-beta": true,
+		"0.87.0-beta": false, "0.86.9": false, "0.82.0": false, "": false, "unknown": false,
+	} {
+		if got := piVersionSupportsSettleReminder(version); got != want {
+			t.Errorf("%q = %v, want %v", version, got, want)
+		}
+	}
+}
+
+// Messages as Pi passes them to agent_before_settle in event.context.llmMessages,
+// in the shape captured from a real Pi 1.7.0 run.
+const (
+	piSettlePrompt   = `{"role":"user","content":[{"type":"text","text":"review"}]}`
+	piSettleText     = `{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"I reviewed it and I am done."}]}`
+	piSettleReminder = `{"role":"user","content":[{"type":"text","text":"Call no_mistakes_output now."}]}`
+	piSettleCall     = `{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"call_2","name":"no_mistakes_output","arguments":{"ok":true}}]}`
+	piSettleResult   = `{"role":"toolResult","toolCallId":"call_2","toolName":"no_mistakes_output","content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false}`
+)
+
+// piSettleDriver loads a generated output extension against a stub
+// ExtensionAPI and feeds each agent_before_settle event in turn to the handler
+// it registered, printing what it registered and every handler result.
+const piSettleDriver = `
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
+const [extension, eventsFile] = process.argv.slice(2);
+const tools = [], handlers = {};
+const pi = { registerTool: (tool) => tools.push(tool.name), on: (name, handler) => { (handlers[name] ??= []).push(handler); } };
+(await import(pathToFileURL(extension).href)).default(pi);
+const results = [];
+for (const event of JSON.parse(fs.readFileSync(eventsFile, "utf8"))) {
+	for (const handler of handlers.agent_before_settle ?? []) results.push((await handler(event, {})) ?? null);
+}
+console.log(JSON.stringify({ tools, handlers: Object.keys(handlers), results }));
+`
+
+type piSettleEvent struct {
+	Type     string            `json:"type"`
+	Outcome  string            `json:"outcome"`
+	Entries  []json.RawMessage `json:"entries"`
+	Continue bool              `json:"continue"`
+	Context  struct {
+		LLMMessages []json.RawMessage `json:"llmMessages"`
+	} `json:"context"`
+}
+
+func piSettle(outcome string, messages ...string) piSettleEvent {
+	event := piSettleEvent{Type: "agent_before_settle", Outcome: outcome, Entries: []json.RawMessage{}}
+	for _, message := range messages {
+		event.Context.LLMMessages = append(event.Context.LLMMessages, json.RawMessage(message))
+	}
+	return event
+}
+
+type piSettleRun struct {
+	Tools    []string `json:"tools"`
+	Handlers []string `json:"handlers"`
+	Results  []*struct {
+		Entries []struct {
+			Type       string `json:"type"`
+			CustomType string `json:"customType"`
+			Content    string `json:"content"`
+			Display    bool   `json:"display"`
+		} `json:"entries"`
+		Continue bool `json:"continue"`
+	} `json:"results"`
+}
+
+// runPiSettleHandler runs the extension preparePiOutput generates under Node,
+// which loads it as TypeScript the way Pi does, and dispatches events to it.
+func runPiSettleHandler(t *testing.T, settleReminder bool, events ...piSettleEvent) piSettleRun {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe.ts")
+	if err := os.WriteFile(probe, []byte("const probe: number = 1;\nexport default probe;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, "--input-type=module", "-e", "await import(process.argv[1])", probe).CombinedOutput(); err != nil {
+		t.Skipf("node cannot load TypeScript: %v: %s", err, out)
+	}
+	path, cleanup, err := preparePiOutput(json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`), settleReminder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	driver := filepath.Join(dir, "driver.mjs")
+	if err := os.WriteFile(driver, []byte(piSettleDriver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsFile := filepath.Join(dir, "events.json")
+	if err := os.WriteFile(eventsFile, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(node, driver, path, eventsFile)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("driver: %v: %s", err, stderr.String())
+	}
+	var run piSettleRun
+	if err := json.Unmarshal(out, &run); err != nil {
+		t.Fatalf("driver output %q: %v", out, err)
+	}
+	if len(run.Tools) != 1 || run.Tools[0] != piOutputTool {
+		t.Fatalf("extension must register the output tool: %+v", run)
+	}
+	return run
+}
+
+func TestPiOutputExtension_RemindsOnceBeforeSettlingWithoutOutput(t *testing.T) {
+	t.Run("missing output, reminded, then accepted", func(t *testing.T) {
+		first := piSettle("completed", piSettlePrompt, piSettleText)
+		first.Entries = []json.RawMessage{json.RawMessage(`{"type":"custom","customType":"earlier"}`)}
+		run := runPiSettleHandler(t, true,
+			first,
+			piSettle("completed", piSettlePrompt, piSettleText, piSettleReminder, piSettleCall, piSettleResult),
+		)
+		if len(run.Results) != 2 || run.Results[0] == nil || run.Results[1] != nil {
+			t.Fatalf("want one reminder, then settling on the accepted output: %+v", run.Results)
+		}
+		nudge := run.Results[0]
+		if !nudge.Continue || len(nudge.Entries) != 2 || nudge.Entries[0].CustomType != "earlier" {
+			t.Fatalf("reminder must continue the run and keep earlier proposals: %+v", nudge)
+		}
+		reminder := nudge.Entries[1]
+		if reminder.Type != "custom_message" || reminder.Display || !strings.Contains(reminder.Content, "Call "+piOutputTool+" now") {
+			t.Fatalf("reminder entry: %+v", reminder)
+		}
+	})
+	t.Run("second miss settles for the existing retry", func(t *testing.T) {
+		run := runPiSettleHandler(t, true,
+			piSettle("completed", piSettlePrompt, piSettleText),
+			piSettle("completed", piSettlePrompt, piSettleText, piSettleReminder, piSettleText),
+		)
+		if len(run.Results) != 2 || run.Results[0] == nil || run.Results[1] != nil {
+			t.Fatalf("want exactly one reminder per invocation: %+v", run.Results)
+		}
+	})
+	for name, event := range map[string]piSettleEvent{
+		"valid output": piSettle("completed", piSettlePrompt, piSettleCall, piSettleResult),
+		"aborted run":  piSettle("aborted", piSettlePrompt, piSettleText),
+		"errored run":  piSettle("error", piSettlePrompt, piSettleText),
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runPiSettleHandler(t, true, event)
+			if len(run.Results) != 1 || run.Results[0] != nil {
+				t.Fatalf("must settle without a reminder: %+v", run.Results)
+			}
+		})
+	}
+	for name, final := range map[string][]string{
+		"rejected output call": {piSettleCall, strings.Replace(piSettleResult, `"isError":false`, `"isError":true`, 1)},
+		"output in a batch":    {strings.Replace(piSettleCall, `"content":[`, `"content":[{"type":"toolCall","id":"read-1","name":"read","arguments":{}},`, 1), piSettleResult},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runPiSettleHandler(t, true, piSettle("completed", append([]string{piSettlePrompt}, final...)...))
+			if len(run.Results) != 1 || run.Results[0] == nil {
+				t.Fatalf("output the adapter would reject must still be reminded: %+v", run.Results)
+			}
+		})
+	}
+	t.Run("unsupported version", func(t *testing.T) {
+		run := runPiSettleHandler(t, false, piSettle("completed", piSettlePrompt, piSettleText))
+		if len(run.Handlers) != 0 || len(run.Results) != 0 {
+			t.Fatalf("Pi before 0.87.0 must get no settle hook: %+v", run)
+		}
+	})
+}
+
+func TestPiAgent_SettleReminderFollowsTheProbedVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake Pi copies its extension argument with a POSIX shell")
+	}
+	for version, want := range map[string]string{
+		"0.87.0": "const settleReminder = true;",
+		"0.86.9": "const settleReminder = false;",
+	} {
+		t.Run(version, func(t *testing.T) {
+			cwd := t.TempDir()
+			events := strings.Join(piOutputEvents(`{"ok":true}`), "'\nprintf '%s\\n' '")
+			bin := writeFakePi(t, t.TempDir(), "#!/bin/sh\n"+
+				"if [ \"$1\" = \"--version\" ]; then echo "+version+"; exit 0; fi\n"+
+				"cat > /dev/null\nfor arg; do last=$arg; done\ncp \"$last\" pi-extension.ts\n"+
+				"printf '%s\\n' '"+events+"'\n", "")
+			result, err := (&piAgent{bin: bin}).Run(context.Background(), RunOpts{
+				Prompt: "review", CWD: cwd,
+				JSONSchema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`),
+			})
+			if err != nil || string(result.Output) != `{"ok":true}` {
+				t.Fatalf("strict run: %+v %v", result, err)
+			}
+			source, err := os.ReadFile(filepath.Join(cwd, "pi-extension.ts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(source), want) {
+				t.Fatalf("extension for Pi %s must contain %q", version, want)
+			}
+		})
+	}
+}
+
+// A reminded run continues as a second low-level run in the same Pi process;
+// its agent_end carries only its own messages, as a real Pi 1.7.0 run emits.
+func TestPiAgent_RemindedRunAcceptsTheOutputAndKeepsEveryRunsUsage(t *testing.T) {
+	good := piOutputEvents(`{"ok":true}`)
+	call := strings.Replace(good[0], `"cacheRead":9,"cacheWrite":2`, `"cacheRead":0,"cacheWrite":0`, 1)
+	call = strings.Replace(call, `"stopReason"`, `"responseId":"resp-2","stopReason"`, 1)
+	callMessage := strings.TrimSuffix(strings.TrimPrefix(call, `{"type":"message_end","message":`), "}")
+	text := `{"role":"assistant","responseId":"resp-1","stopReason":"stop","content":[{"type":"text","text":"I am done."}],"usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0}}`
+	events := []string{
+		`{"type":"agent_start"}`,
+		`{"type":"message_end","message":` + text + `}`,
+		`{"type":"agent_end","messages":[{"role":"user","content":[{"type":"text","text":"review"}]},` + text + `]}`,
+		`{"type":"agent_start"}`,
+		call,
+		good[1],
+		`{"type":"agent_end","messages":[` + callMessage + `,{"role":"toolResult","toolCallId":"final-1","toolName":"no_mistakes_output","isError":false,"content":[]}]}`,
+		`{"type":"agent_settled","aborted":false}`,
+	}
+	cwd := t.TempDir()
+	bin := writePiOutputFixture(t, piStrictVersion, events, piTextEvents(`{"ok":false}`), "")
+	result, err := (&piAgent{bin: bin}).Run(context.Background(), RunOpts{
+		Prompt: "review", CWD: cwd,
+		JSONSchema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Output) != `{"ok":true}` {
+		t.Fatalf("output: %s", result.Output)
+	}
+	if runs := readPiRuns(t, cwd); runs != 1 {
+		t.Fatalf("runs = %d; the reminded run must not be rerun", runs)
+	}
+	if result.Usage.InputTokens != 111 || result.Usage.OutputTokens != 17 {
+		t.Fatalf("usage must cover both low-level runs: %+v", result.Usage)
 	}
 }
