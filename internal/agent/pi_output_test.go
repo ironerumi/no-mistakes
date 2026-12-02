@@ -551,6 +551,16 @@ type piSettleRun struct {
 // which loads it as TypeScript the way Pi does, and dispatches events to it.
 func runPiSettleHandler(t *testing.T, settleReminder bool, events ...piSettleEvent) piSettleRun {
 	t.Helper()
+	path, cleanup, err := preparePiOutput(json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`), settleReminder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	return runPiOutputExtension(t, path, events...)
+}
+
+func runPiOutputExtension(t *testing.T, path string, events ...piSettleEvent) piSettleRun {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
@@ -563,11 +573,6 @@ func runPiSettleHandler(t *testing.T, settleReminder bool, events ...piSettleEve
 	if out, err := exec.Command(node, "--input-type=module", "-e", "await import(process.argv[1])", probe).CombinedOutput(); err != nil {
 		t.Skipf("node cannot load TypeScript: %v: %s", err, out)
 	}
-	path, cleanup, err := preparePiOutput(json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`), settleReminder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
 	driver := filepath.Join(dir, "driver.mjs")
 	if err := os.WriteFile(driver, []byte(piSettleDriver), 0o644); err != nil {
 		t.Fatal(err)
@@ -661,9 +666,9 @@ func TestPiAgent_SettleReminderFollowsTheProbedVersion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake Pi copies its extension argument with a POSIX shell")
 	}
-	for version, want := range map[string]string{
-		"0.87.0": "const settleReminder = true;",
-		"0.86.9": "const settleReminder = false;",
+	for version, wantReminder := range map[string]bool{
+		"0.87.0": true,
+		"0.86.9": false,
 	} {
 		t.Run(version, func(t *testing.T) {
 			cwd := t.TempDir()
@@ -679,12 +684,14 @@ func TestPiAgent_SettleReminderFollowsTheProbedVersion(t *testing.T) {
 			if err != nil || string(result.Output) != `{"ok":true}` {
 				t.Fatalf("strict run: %+v %v", result, err)
 			}
-			source, err := os.ReadFile(filepath.Join(cwd, "pi-extension.ts"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(source), want) {
-				t.Fatalf("extension for Pi %s must contain %q", version, want)
+			run := runPiOutputExtension(t, filepath.Join(cwd, "pi-extension.ts"),
+				piSettle("completed", piSettlePrompt, piSettleText))
+			if wantReminder {
+				if len(run.Results) != 1 || run.Results[0] == nil || !run.Results[0].Continue || len(run.Results[0].Entries) != 1 {
+					t.Fatalf("Pi %s must remind and continue when output is missing: %+v", version, run)
+				}
+			} else if len(run.Handlers) != 0 || len(run.Results) != 0 {
+				t.Fatalf("Pi %s must register no settle handler: %+v", version, run)
 			}
 		})
 	}
