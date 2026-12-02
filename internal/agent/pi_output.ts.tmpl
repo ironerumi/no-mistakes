@@ -1,6 +1,20 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const parameters = __NO_MISTAKES_SCHEMA__;
+const settleReminder = __NO_MISTAKES_SETTLE_REMINDER__;
+
+// submittedOutput mirrors the adapter's acceptance rule: the final assistant
+// message calls no_mistakes_output alone and that call succeeded.
+function submittedOutput(messages: any[]): boolean {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message?.role !== "assistant") continue;
+		const calls = Array.isArray(message.content) ? message.content.filter((block: any) => block?.type === "toolCall") : [];
+		if (calls.length !== 1 || calls[0].name !== "no_mistakes_output") return false;
+		return messages.slice(i + 1).some((result: any) => result?.role === "toolResult" && result.toolCallId === calls[0].id && result.isError === false);
+	}
+	return false;
+}
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
@@ -19,4 +33,22 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	if (!settleReminder) return;
+	// A run that completes without the output tool is otherwise rerun from
+	// scratch. Remind the model once and continue the same run instead; a
+	// second miss settles and takes that existing retry path.
+	let reminded = false;
+	pi.on("agent_before_settle", async (event) => {
+		if (reminded || event.outcome !== "completed" || submittedOutput(event.context.llmMessages)) return;
+		reminded = true;
+		return {
+			entries: [...event.entries, {
+				type: "custom_message",
+				customType: "no-mistakes-output-reminder",
+				content: "You stopped without submitting the result. Call no_mistakes_output now as your final and only remaining tool call.",
+				display: false,
+			}],
+			continue: true,
+		};
+	});
 }

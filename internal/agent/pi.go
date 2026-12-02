@@ -66,7 +66,10 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	}
 	args := a.buildArgs(opts.Session)
 	if strict {
-		extension, cleanup, err := preparePiOutput(opts.JSONSchema)
+		a.output.mu.Lock()
+		settleReminder := piVersionSupportsSettleReminder(a.output.version)
+		a.output.mu.Unlock()
+		extension, cleanup, err := preparePiOutput(opts.JSONSchema, settleReminder)
 		if err != nil {
 			return nil, err
 		}
@@ -330,6 +333,10 @@ type piParser struct {
 	provider       string
 	usage          TokenUsage
 	seenUsage      map[string]struct{}
+	// endedUsage and endedSeen hold the usage of the low-level runs whose
+	// agent_end already arrived.
+	endedUsage     TokenUsage
+	endedSeen      map[string]struct{}
 	assistantError string
 	// agentEnded is set once pi's agent_end event arrives: the run finished
 	// and its result is complete even if the process exit is not observed.
@@ -453,12 +460,23 @@ func (p *piParser) rememberAgentEnd(raw any) {
 		total = piUsageAdd(total, usage)
 		hasUsage = true
 	}
+	// One Pi process can run several low-level runs (a continued run starts
+	// another), and each agent_end carries only its own run's messages, so
+	// its total adds to the runs that already ended instead of replacing them.
 	if hasUsage {
-		p.usage = total
-		p.seenUsage = make(map[string]struct{}, len(seen))
+		p.usage = piUsageAdd(p.endedUsage, total)
+		p.seenUsage = make(map[string]struct{}, len(p.endedSeen)+len(seen))
+		for key := range p.endedSeen {
+			p.seenUsage[key] = struct{}{}
+		}
 		for key := range seen {
 			p.seenUsage[key] = struct{}{}
 		}
+	}
+	p.endedUsage = p.usage
+	p.endedSeen = make(map[string]struct{}, len(p.seenUsage))
+	for key := range p.seenUsage {
+		p.endedSeen[key] = struct{}{}
 	}
 
 	for i := len(messages) - 1; i >= 0; i-- {
