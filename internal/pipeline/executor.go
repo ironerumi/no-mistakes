@@ -1643,6 +1643,19 @@ rounds:
 		}
 		reviewStartingHeadSHA := run.HeadSHA
 		sctx.ReviewStartingHeadSHA = reviewStartingHeadSHA
+		// An automatic Test fix round that moves no commit and leaves every
+		// actionable finding as it was cannot be helped by another automatic
+		// round. The worktree HEAD itself is compared, not the fix summary: a
+		// fixer may commit its own work, which the summary does not report.
+		// Unreadable HEAD leaves the loop as it was.
+		testFixBaseHead := ""
+		testFixBaseSelected, testFixBaseDeferred := "", ""
+		if stepName == types.StepTest && sctx.Fixing && sctx.AutoFixRound {
+			if head, headErr := git.HeadSHA(ctx, workDir); headErr == nil {
+				testFixBaseHead = head
+				testFixBaseSelected, testFixBaseDeferred = sctx.PreviousFindings, sctx.DeferredFindings
+			}
+		}
 		outcome, err := e.executeWithCrashRetry(step, sctx, &crashRetriesRemaining)
 		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
 			e.ciMonitorLifecycle(run.ID, false)
@@ -1744,6 +1757,18 @@ rounds:
 			effectiveFindings = recordWithdrawnFindingsJSON(effectiveFindings, withdrawn)
 		}
 
+		testFixNoOp := false
+		if testFixBaseHead != "" && sameActionableFindings(testFixBaseSelected, testFixBaseDeferred, effectiveFindings) {
+			if head, headErr := git.HeadSHA(ctx, workDir); headErr == nil && head == testFixBaseHead {
+				if parked, convErr := askUserFindingsJSON(effectiveFindings); convErr == nil {
+					testFixNoOp = true
+					effectiveFindings = parked
+					outcome.NeedsApproval = true
+					writeLog(testFixNoOpMessage(autoFixAttempts, head))
+				}
+			}
+		}
+
 		if stepName == types.StepReview && (nextTrigger == "auto_fix" || nextTrigger == "user_fix") {
 			reviewFixRounds++
 		}
@@ -1817,7 +1842,7 @@ rounds:
 		if stepName.IsCustomGate() {
 			autoFixable = gateAutoFixEligible(roundFindings, sctx.PreviousFindings, sctx.DeferredFindings, sctx.Fixing)
 		}
-		if autoFixable && autoFixLimit > 0 && autoFixAttempts < autoFixLimit && !reviewBudgetExhausted {
+		if autoFixable && autoFixLimit > 0 && autoFixAttempts < autoFixLimit && !reviewBudgetExhausted && !testFixNoOp {
 			fixableFindings := autoFixableFindingsJSON(roundFindings)
 			if carryFindings {
 				fixableFindings = remapFindingIDsJSON(effectiveFindings, fixableFindings)

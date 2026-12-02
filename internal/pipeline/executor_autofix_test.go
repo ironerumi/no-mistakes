@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -573,4 +575,208 @@ func TestExecutor_ParkedStepReleasesLogFileAfterCancel(t *testing.T) {
 	if err := os.Remove(logPath); err != nil {
 		t.Fatalf("parked step must close lint.log on cancel so the worktree can be removed: %v", err)
 	}
+}
+
+const (
+	noOpFailure  = `{"severity":"error","file":"a_test.go","line":3,"description":"TestA fails: want 1, got 2","action":"auto-fix"}`
+	noOpFailureB = `{"severity":"error","file":"b_test.go","line":7,"description":"TestB fails: missing input","action":"auto-fix"}`
+	noOpDeferred = `{"severity":"warning","description":"confirm the fixture host is reachable","action":"ask-user"}`
+)
+
+func noOpFindings(items ...string) string {
+	return `{"findings":[` + strings.Join(items, ",") + `],"summary":"test failures"}`
+}
+
+// testFixNoOpHarness runs a Test step whose first execution reports
+// initialFindings and whose fix rounds are answered by fixRound. It returns
+// the findings of the first gate the step parks on and how many times the
+// step ran by then.
+type testFixNoOpHarness struct {
+	t        *testing.T
+	exec     *Executor
+	done     <-chan error
+	parked   chan string
+	workDir  string
+	calls    int
+	contexts []StepContext
+}
+
+func startTestFixNoOpHarness(t *testing.T, limit int, initialFindings string, fixRound func(h *testFixNoOpHarness, sctx *StepContext) string) *testFixNoOpHarness {
+	t.Helper()
+	database, p, _, repo := setupTest(t)
+	workDir := t.TempDir()
+	initGitRepo(t, workDir)
+	head, err := git.HeadSHA(context.Background(), workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := database.InsertRun(repo.ID, "feature", head, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &testFixNoOpHarness{t: t, parked: make(chan string, 4), workDir: workDir}
+	step := &adaptiveCallStep{name: types.StepTest, fn: func(sctx *StepContext) (*StepOutcome, error) {
+		h.calls++
+		h.contexts = append(h.contexts, *sctx)
+		findings := initialFindings
+		if h.calls > 1 {
+			findings = fixRound(h, sctx)
+		}
+		if findings == "" {
+			return &StepOutcome{}, nil
+		}
+		return &StepOutcome{NeedsApproval: true, AutoFixable: true, Findings: findings}, nil
+	}}
+	h.exec = NewExecutor(database, p, &config.Config{AutoFix: config.AutoFix{Test: limit}}, nil, []Step{step}, func(event ipc.Event) {
+		if event.Type != ipc.EventStepCompleted || event.Status == nil || event.Findings == nil {
+			return
+		}
+		if status := types.StepStatus(*event.Status); status == types.StepStatusFixReview || status == types.StepStatusAwaitingApproval {
+			h.parked <- *event.Findings
+		}
+	})
+	h.done, _ = startExecutor(t, h.exec, run, repo, workDir)
+	return h
+}
+
+func (h *testFixNoOpHarness) waitPark() types.Findings {
+	h.t.Helper()
+	select {
+	case raw := <-h.parked:
+		findings, err := types.ParseFindingsJSON(raw)
+		if err != nil {
+			h.t.Fatalf("parse parked findings: %v", err)
+		}
+		return findings
+	case err := <-h.done:
+		h.t.Fatalf("executor finished without parking: %v", err)
+	case <-time.After(30 * time.Second):
+		h.t.Fatal("executor neither parked nor finished")
+	}
+	return types.Findings{}
+}
+
+func (h *testFixNoOpHarness) finish() {
+	h.t.Helper()
+	if err := h.exec.Respond(types.StepTest, types.ActionApprove, nil); err != nil {
+		h.t.Fatal(err)
+	}
+	waitExecutorDone(h.t, h.done)
+}
+
+func (h *testFixNoOpHarness) commit(name string) {
+	h.t.Helper()
+	writeTestFile(h.t, h.workDir, name, fmt.Sprintf("round %d\n", h.calls))
+	execGit(h.t, h.workDir, "add", name)
+	execGit(h.t, h.workDir, "commit", "-m", "fixer commit "+name)
+}
+
+func assertAllAskUser(t *testing.T, findings types.Findings, want int) {
+	t.Helper()
+	if len(findings.Items) != want {
+		t.Fatalf("parked findings = %+v, want %d", findings.Items, want)
+	}
+	for _, item := range findings.Items {
+		if item.ActionOrDefault() != types.ActionAskUser {
+			t.Fatalf("parked finding %s action = %q, want ask-user: %+v", item.ID, item.ActionOrDefault(), findings.Items)
+		}
+	}
+}
+
+func TestExecutor_TestNoOpAutoFixRoundParksAsAskUser(t *testing.T) {
+	// The deferred ask-user finding is part of the identity set the round is
+	// compared against, so a rerun that re-reports it still counts as a no-op.
+	initial := noOpFindings(noOpFailure, noOpDeferred)
+	h := startTestFixNoOpHarness(t, 3, initial, func(_ *testFixNoOpHarness, sctx *StepContext) string {
+		if !sctx.AutoFixRound {
+			t.Errorf("round ran without an automatic fix selection")
+		}
+		return initial
+	})
+	findings := h.waitPark()
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times, want 2: a no-op round must stop the automatic loop", h.calls)
+	}
+	assertAllAskUser(t, findings, 2)
+	if findings.Items[0].Description != "TestA fails: want 1, got 2" {
+		t.Fatalf("parked without the finding: %+v", findings.Items)
+	}
+	h.finish()
+}
+
+func TestExecutor_TestNoOpAutoFixRoundIgnoresReportOrder(t *testing.T) {
+	h := startTestFixNoOpHarness(t, 3, noOpFindings(noOpFailure, noOpFailureB), func(*testFixNoOpHarness, *StepContext) string {
+		return noOpFindings(noOpFailureB, noOpFailure)
+	})
+	findings := h.waitPark()
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times, want 2: reordering identical findings is not progress", h.calls)
+	}
+	assertAllAskUser(t, findings, 2)
+	h.finish()
+}
+
+func TestExecutor_TestAutoFixContinuesWhenAFindingChangesAtEqualCount(t *testing.T) {
+	h := startTestFixNoOpHarness(t, 2, noOpFindings(noOpFailure), func(h *testFixNoOpHarness, _ *StepContext) string {
+		return noOpFindings(strings.Replace(noOpFailure, "got 2", fmt.Sprintf("got %d", h.calls+1), 1))
+	})
+	findings := h.waitPark()
+	if h.calls != 3 {
+		t.Fatalf("step ran %d times, want 3: a changed finding must keep the automatic loop going until its budget", h.calls)
+	}
+	if len(findings.Items) != 1 || findings.Items[0].ActionOrDefault() != types.ActionAutoFix {
+		t.Fatalf("budget-exhausted gate must keep the finding's own action: %+v", findings.Items)
+	}
+	h.finish()
+}
+
+func TestExecutor_TestAutoFixContinuesWhenADeferredFindingChanges(t *testing.T) {
+	h := startTestFixNoOpHarness(t, 2, noOpFindings(noOpFailure, noOpDeferred), func(h *testFixNoOpHarness, _ *StepContext) string {
+		return noOpFindings(noOpFailure, strings.Replace(noOpDeferred, "reachable", fmt.Sprintf("reachable (round %d)", h.calls), 1))
+	})
+	h.waitPark()
+	if h.calls != 3 {
+		t.Fatalf("step ran %d times, want 3: a changed deferred finding is a changed finding set", h.calls)
+	}
+	h.finish()
+}
+
+func TestExecutor_TestAutoFixContinuesAfterAFixerSelfCommit(t *testing.T) {
+	h := startTestFixNoOpHarness(t, 2, noOpFindings(noOpFailure), func(h *testFixNoOpHarness, _ *StepContext) string {
+		h.commit(fmt.Sprintf("fix-%d.txt", h.calls))
+		return noOpFindings(noOpFailure)
+	})
+	findings := h.waitPark()
+	if h.calls != 3 {
+		t.Fatalf("step ran %d times, want 3: a round that moved HEAD is not a no-op", h.calls)
+	}
+	if len(findings.Items) != 1 || findings.Items[0].ActionOrDefault() != types.ActionAutoFix {
+		t.Fatalf("budget-exhausted gate must keep the finding's own action: %+v", findings.Items)
+	}
+	h.finish()
+}
+
+func TestExecutor_TestNoOpParkStillAllowsAManualFixRetry(t *testing.T) {
+	initial := noOpFindings(noOpFailure)
+	h := startTestFixNoOpHarness(t, 3, initial, func(*testFixNoOpHarness, *StepContext) string {
+		return initial
+	})
+	findings := h.waitPark()
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times before the park, want 2", h.calls)
+	}
+	assertAllAskUser(t, findings, 1)
+	if err := h.exec.Respond(types.StepTest, types.ActionFix, []string{findings.Items[0].ID}); err != nil {
+		t.Fatalf("manual fix refused at a no-op park: %v", err)
+	}
+	h.waitPark()
+	// The explicit fix runs, and the automatic round its unchanged result
+	// earns is itself a no-op, so the step parks again after it.
+	if h.calls != 4 {
+		t.Fatalf("step ran %d times, want 4: an explicit fix must run another round", h.calls)
+	}
+	if retry := h.contexts[2]; !retry.Fixing || retry.AutoFixRound {
+		t.Fatalf("manual retry ran with Fixing=%v AutoFixRound=%v, want a human fix round", retry.Fixing, retry.AutoFixRound)
+	}
+	h.finish()
 }

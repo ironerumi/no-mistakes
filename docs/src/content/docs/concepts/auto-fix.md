@@ -25,7 +25,7 @@ flowchart TD
 2. If `auto_fix` is enabled for that step (limit > 0) and the attempt count is below the limit, the executor re-runs the step with `fixing=true`
 3. The agent receives the previous findings and applies fixes
 4. The step re-runs to verify the fixes
-5. If issues remain and attempts are left, the loop continues
+5. If issues remain and attempts are left, the loop continues. The Test step stops early after an automatic round that changed nothing; the [Test step reference](/no-mistakes/reference/pipeline-steps/#test) owns that rule
 6. Once the limit is reached or all issues are resolved:
    - If issues remain, the step pauses for user approval
    - If no step-specific outstanding condition remains, the step completes and the pipeline moves on

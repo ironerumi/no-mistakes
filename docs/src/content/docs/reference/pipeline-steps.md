@@ -233,6 +233,8 @@ An automatic fix round preserves every unselected finding whose action is `ask-u
 
 The [finding-action model](/no-mistakes/concepts/auto-fix/#finding-actions) owns the default for an omitted action. Step-owned verdict, configured-command, and budget-cut findings are excluded from this carry rule. A fix started by an operator or the `axi run --yes` loop does not carry declined findings, because the [fix response](/no-mistakes/reference/cli/#no-mistakes-axi-respond) already accounts for them.
 
+An automatic fix round that changes nothing stops the loop. When the worktree `HEAD` is the same commit after the round as before it, and the round reports exactly the actionable findings it was started with - including the deferred ones, compared by content regardless of order or ID - another automatic round would repeat it. The step parks instead, with those findings changed to `ask-user` and the reason in the step log. The fix summary is not consulted, because a fixer may commit its own work. An explicit fix response still runs a new round.
+
 **Default auto-fix limit:** `3`.
 
 ## Document
