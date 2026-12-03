@@ -386,9 +386,12 @@ func SplitForgeProfileKey(key string) (host, owner string) {
 // Review, Document, and Test are additive guidance only: they are rendered
 // alongside the repository's trusted rules and can never replace or remove them.
 // ReviewAgents replaces the global review_agents entry for each role it names.
+// Rebase sits between the global rebase default and the trusted repository
+// value, the same layer the commit and pr formatting fields use.
 type RepositoryOverride struct {
 	Commit       GlobalCommitRaw            `yaml:"commit"`
 	PR           RepositoryPRRaw            `yaml:"pr"`
+	Rebase       RebaseRaw                  `yaml:"rebase"`
 	Commands     map[string]CommandOverride `yaml:"commands"`
 	Review       OperatorReviewRaw          `yaml:"review"`
 	Document     DocumentRaw                `yaml:"document"`
@@ -4322,9 +4325,14 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 
 	// The repo value is trusted-only (EffectiveRepoConfig sourced it from the
 	// default branch), so a maintainer's chosen integration shape survives a
-	// pushed branch and still overrides the operator's machine-wide default.
+	// pushed branch and still overrides both the operator's machine-wide default
+	// and a matching repository_overrides entry, which is how a repository that
+	// cannot carry its own config still selects a shape.
 	rebase := rebaseDefaults()
 	applyRebaseOverrides(&rebase, &global.Rebase)
+	if override != nil {
+		applyRebaseOverrides(&rebase, &override.Rebase)
+	}
 	applyRebaseOverrides(&rebase, &repo.Rebase)
 
 	intent := intentDefaults()

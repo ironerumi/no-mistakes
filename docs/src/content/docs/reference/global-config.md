@@ -1218,7 +1218,7 @@ rebase:
   strategy: merge
 ```
 
-A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, this global value applies. An unrecognized value fails the config closed rather than falling back to the default, so a typo cannot quietly keep rewriting history a maintainer asked to stop rewriting.
+A value in the trusted repository config overrides this global value in both directions. When the trusted repository config omits the key, a matching [`repository_overrides`](#machine-local-rebase-strategy) entry's value applies, and otherwise this global value. An unrecognized value fails the config closed rather than falling back to the default, so a typo cannot quietly keep rewriting history a maintainer asked to stop rewriting.
 
 ### review.path_instructions
 
@@ -1382,7 +1382,7 @@ rendering behavior and provider caveats. Invalid modes fail config loading.
 ### repository_overrides
 
 Machine-local settings scoped to one repository by remote host and full repository path.
-This lets one machine add checks, lower command scheduling priority, add review, documentation, and live-validation guidance, choose review-loop agents, or apply ticket conventions without adding settings to that repository.
+This lets one machine add checks, lower command scheduling priority, add review, documentation, and live-validation guidance, choose review-loop agents, choose the rebase step's integration shape, or apply ticket conventions without adding settings to that repository.
 Remote hosts are matched case-insensitively.
 HTTP, HTTPS, SSH, and Git-protocol URLs, plus scp-style remotes, are accepted; the transport scheme is not part of the match.
 A URL's scheme-default port (80, 443, 22, or 9418 for HTTP, HTTPS, SSH, or Git) matches an omitted port; non-default ports remain distinct.
@@ -1426,6 +1426,21 @@ repository_overrides:
 `pr.update_text` accepts `keep` or `regenerate`. The default is `regenerate`, also used when the key is absent. `regenerate` replaces the title and body on update, as today, but only while the live body carries no owned appendix markers. Once `keep` has created or updated a PR, that PR keeps its title and narrative even after the key changes back to `regenerate` or is removed, the same rule that stops removing `pr.template` from switching an owned body back. `keep` leaves the live title unchanged and keeps the narrative above the appendix byte for byte, the same preservation [`pr.template`](/no-mistakes/reference/repo-config/#prtemplate) already uses, including when that repository has no template file. The step still creates the pull request when none exists: the ordinary drafter supplies the title and narrative, and the evidence is stored as that owned appendix. Every later update refreshes the appendix, or the `minimal` risk line, and the attestation, so they match the current head. If that narrative and the evidence cannot fit the publication budget, the step fails instead of truncating them. A configured `pr.title_format` still redrafts the bare title. A description freshly supplied with [`axi run --pr-body-file`](/no-mistakes/reference/cli/#supplied-pr-title-and-description) is published as that same owned narrative whatever this key says, including when updating an existing PR. Inherited text on a plain rerun does not override this setting. Without a freshly supplied replacement description, an existing body that already carries an unowned attestation is refused until that generated evidence is separated from the narrative, the same adoption rule as template mode. To prepare an already open PR that an earlier `regenerate` run published, move its generated evidence out of the body by hand once before enabling `keep`. Any other value fails config loading. A repository `.no-mistakes.yaml` cannot set this key, and it is not a machine-wide `pr` setting.
 For `pr.template`, a non-empty trusted repository value wins over the matching machine-local value. For appendix inheritance, see [`pr.appendix` precedence](#prappendix).
 `pr.template` is available only under `repository_overrides`, not as a machine-wide PR setting. `pr.publish_intent` and `pr.intent` remain trusted-repository-only.
+
+#### Machine-local rebase strategy
+
+A matching entry can select [`rebase.strategy`](#rebasestrategy) for that one repository, for example one that refuses force-pushes but cannot carry its own `.no-mistakes.yaml`:
+
+```yaml
+repository_overrides:
+  https://github.com/acme/widget.git:
+    rebase:
+      strategy: merge # or: rebase
+```
+
+Precedence: a trusted repository [`rebase.strategy`](/no-mistakes/reference/repo-config/#rebasestrategy) wins in both directions, then this matching value, then the global `rebase.strategy`, then the built-in `rebase`. An empty value is treated as unset. A pushed branch takes no part at any layer.
+An unrecognized value fails config loading, with the same validation as the global key.
+Repositories matching no entry keep the global value.
 
 #### Machine-local review, documentation, and test guidance
 
