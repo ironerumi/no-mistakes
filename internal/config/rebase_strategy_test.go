@@ -117,3 +117,113 @@ func TestRebaseStrategy_EmptyValueKeepsTheDefault(t *testing.T) {
 		t.Fatalf("Rebase.Strategy = %q, want %q for an empty value", got, RebaseStrategyRebase)
 	}
 }
+
+// resolveRebaseStrategyForRemote is resolveRebaseStrategy through the
+// remote-aware merge the daemon actually calls, so a matching
+// repository_overrides entry takes part.
+func resolveRebaseStrategyForRemote(t *testing.T, globalYAML, trustedRepoYAML, pushedRepoYAML, remote string) string {
+	t.Helper()
+	global, err := LoadGlobalFromBytes([]byte(globalYAML))
+	if err != nil {
+		t.Fatalf("load global config: %v", err)
+	}
+	trusted, err := LoadRepoFromBytes([]byte(trustedRepoYAML))
+	if err != nil {
+		t.Fatalf("load trusted repo config: %v", err)
+	}
+	pushed, err := LoadRepoFromBytes([]byte(pushedRepoYAML))
+	if err != nil {
+		t.Fatalf("load pushed repo config: %v", err)
+	}
+	return MergeForRemote(global, EffectiveRepoConfig(pushed, trusted, false), remote).Rebase.Strategy
+}
+
+// A repository that forbids force-pushes and cannot carry a .no-mistakes.yaml
+// still needs the merge shape; the operator's matching repository_overrides
+// entry is the only place that can select it, and it must reach that one
+// repository and no other.
+func TestRebaseStrategy_RepositoryOverrideAppliesToTheNamedRepositoryOnly(t *testing.T) {
+	t.Parallel()
+	const unset = unsetRebaseYAML
+	const overrideMerge = `repository_overrides:
+  https://github.com/acme/widget.git:
+    rebase:
+      strategy: merge
+`
+	const globalMergeOverrideRebase = `rebase:
+  strategy: merge
+repository_overrides:
+  https://github.com/acme/widget.git:
+    rebase:
+      strategy: rebase
+`
+
+	for _, tc := range []struct {
+		name   string
+		global string
+		remote string
+		want   string
+		why    string
+	}{
+		{"override selects merge for its repository", overrideMerge, "git@github.com:acme/widget.git", RebaseStrategyMerge, "the matching entry applies, across equivalent remote spellings"},
+		{"other repositories keep the built-in default", overrideMerge, "https://github.com/acme/other.git", RebaseStrategyRebase, "an override never leaks to a repository it does not name"},
+		{"override beats the global default", globalMergeOverrideRebase, "https://github.com/acme/widget", RebaseStrategyRebase, "a matching entry sits above the machine-wide default"},
+		{"other repositories keep the global default", globalMergeOverrideRebase, "https://github.com/acme/other", RebaseStrategyMerge, "the machine-wide default still applies where no entry matches"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveRebaseStrategyForRemote(t, tc.global, unset, unset, tc.remote); got != tc.want {
+				t.Fatalf("Rebase.Strategy = %q, want %q: %s", got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// The precedence matches the commit and pr.title_format overrides: the trusted
+// repository config wins for the key it sets, then the matching machine-local
+// entry, then the global value, then the built-in default. A pushed branch
+// takes no part at any layer.
+func TestRebaseStrategy_RepositoryOverridePrecedence(t *testing.T) {
+	t.Parallel()
+	const unset = unsetRebaseYAML
+	const merge = "rebase:\n  strategy: merge\n"
+	const rebase = "rebase:\n  strategy: rebase\n"
+	const remote = "https://github.com/acme/widget.git"
+	overrideWith := func(strategy string) string {
+		return "repository_overrides:\n  " + remote + ":\n    rebase:\n      strategy: " + strategy + "\n"
+	}
+
+	for _, tc := range []struct {
+		name                    string
+		global, trusted, pushed string
+		want                    string
+		why                     string
+	}{
+		{"trusted repo rebase beats override merge", overrideWith("merge"), rebase, unset, RebaseStrategyRebase, "the maintainer of the repository has the last word"},
+		{"trusted repo merge beats override rebase", overrideWith("rebase"), merge, unset, RebaseStrategyMerge, "an explicit trusted repo value wins in both directions"},
+		{"pushed branch cannot undo the override", overrideWith("merge"), unset, rebase, RebaseStrategyMerge, "the setting stays trusted-only; a pushed branch is never a layer"},
+		{"empty override keeps the lower layer", "rebase:\n  strategy: merge\n" + overrideWith(`""`), unset, unset, RebaseStrategyMerge, "an empty value means not set, as it does globally"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveRebaseStrategyForRemote(t, tc.global, tc.trusted, tc.pushed, remote); got != tc.want {
+				t.Fatalf("Rebase.Strategy = %q, want %q: %s", got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+func TestRebaseStrategy_RepositoryOverrideRejectsUnknownValue(t *testing.T) {
+	t.Parallel()
+	_, err := LoadGlobalFromBytes([]byte(`repository_overrides:
+  https://github.com/acme/widget.git:
+    rebase:
+      strategy: merges
+`))
+	if err == nil {
+		t.Fatal("expected an unknown repository_overrides rebase.strategy to fail the config closed")
+	}
+	for _, want := range []string{"repository_overrides.github.com/acme/widget", "rebase.strategy", `"merges"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not name %q", err, want)
+		}
+	}
+}

@@ -605,3 +605,70 @@ func TestRebaseStep_MergeStrategyConflictedRebaseLeftInProgressIsAbortedAndFails
 	}
 	assertRestoredToReviewedHead(t, f.dir, f.headSHA)
 }
+
+// A repository that forbids force-pushes and cannot carry its own
+// .no-mistakes.yaml selects the merge shape only through the operator's
+// matching repository_overrides entry. Resolved the way the daemon resolves a
+// run's config, that entry must make the rebase step integrate a moved base as
+// a merge commit whose publication is a plain fast-forward the remote accepts
+// with force-pushes refused, while a repository the entry does not name keeps
+// rebasing.
+func TestRebaseStep_RepositoryOverrideMergeIntegratesByMergeCommitWithoutForce(t *testing.T) {
+	t.Parallel()
+	global, err := config.LoadGlobalFromBytes([]byte(`repository_overrides:
+  https://github.com/acme/no-force.git:
+    rebase:
+      strategy: merge
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(remote string) string {
+		return config.MergeForRemote(global, &config.RepoConfig{}, remote).Rebase.Strategy
+	}
+
+	f := newMergeFixture(t, false)
+	// The remote refuses any rewrite, the way the protected repository does.
+	gitCmd(t, f.upstream, "config", "receive.denyNonFastForwards", "true")
+	gitCmd(t, f.dir, "push", "origin", "feature")
+
+	sctx := f.context(t, &mockAgent{name: "test"}, "")
+	sctx.Config.Rebase.Strategy = resolve("git@github.com:acme/no-force.git")
+	if _, err := (&RebaseStep{}).Execute(sctx); err != nil {
+		t.Fatal(err)
+	}
+	head := gitCmd(t, f.dir, "rev-parse", "HEAD")
+	if got := parents(t, f.dir, head); len(got) != 2 || got[0] != f.headSHA || got[1] != f.mainSHA {
+		t.Fatalf("head %s parents = %v, want a merge commit [%s %s]", head, got, f.headSHA, f.mainSHA)
+	}
+
+	ctx := context.Background()
+	gitRun := func(args ...string) (string, error) { return git.Run(ctx, f.dir, args...) }
+	decision, err := resolveForcePushDecision(gitRun, f.upstream, "refs/heads/feature", head, f.headSHA, f.baseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !decision.fastForward {
+		t.Fatalf("expected a fast-forward publication without --force, got %#v", decision)
+	}
+	// A plain push, no --force, lands on the remote that refuses rewrites.
+	gitCmd(t, f.dir, "push", "origin", "HEAD:refs/heads/feature")
+	if remote := gitCmd(t, f.upstream, "rev-parse", "refs/heads/feature"); remote != head {
+		t.Fatalf("remote feature = %s, want the merge commit %s", remote, head)
+	}
+
+	// The same fixture for a repository the entry does not name still rebases.
+	other := newMergeFixture(t, false)
+	osctx := other.context(t, &mockAgent{name: "test"}, "")
+	osctx.Config.Rebase.Strategy = resolve("https://github.com/acme/other.git")
+	if _, err := (&RebaseStep{}).Execute(osctx); err != nil {
+		t.Fatal(err)
+	}
+	rebased := gitCmd(t, other.dir, "rev-parse", "HEAD")
+	if got := parents(t, other.dir, rebased); len(got) != 1 {
+		t.Fatalf("unmatched repository head %s has parents %v, want a rebased single-parent commit", rebased, got)
+	}
+	if isAncestor(ctx, other.dir, other.headSHA, rebased) {
+		t.Fatal("unmatched repository kept the pre-rebase head as an ancestor; the override leaked")
+	}
+}
