@@ -151,7 +151,7 @@ func buildPipelineSummaryFor(steps []*db.StepResult, rounds map[string][]*db.Ste
 			// worth holding: it survives any future reordering of this section
 			// and is what the regression asserts. The real attestation is
 			// emitted separately by buildPipelineAttestation and is untouched.
-			detailBlocks = append(detailBlocks, neutralizeAttestationMarkers(nil, provider, detail))
+			detailBlocks = append(detailBlocks, neutralizeEvidence(provider, detail))
 		}
 	}
 
@@ -1687,6 +1687,19 @@ func neutralizeAttestationMarkers(sctx *pipeline.StepContext, provider scm.Provi
 	s = neutralizePRControls(s)
 	escaped := escapePRAppendixMarkers(strings.ReplaceAll(s, pipelineAttestationCommentPrefix, escapedPipelineAttestationCommentPrefix))
 	return closingGrammarFor(provider).neutralize(escaped, closingKeepFor(sctx))
+}
+
+// neutralizeEvidence is neutralizeAttestationMarkers for recorded evidence
+// (test logs, command output, review records), which additionally breaks
+// closing references inside code: a squash merge can use the PR body as the
+// commit message, which GitHub parses as plain text. GitLab's grammar already
+// ignores code.
+func neutralizeEvidence(provider scm.Provider, s string) string {
+	s = neutralizeAttestationMarkers(nil, provider, s)
+	if closingGrammarFor(provider).codeAware {
+		s = rewriteGitHubClosingText(s, nil)
+	}
+	return s
 }
 
 func writeStepStatusDetail(b *strings.Builder, sr *db.StepResult, flavor prBodyFlavor) {

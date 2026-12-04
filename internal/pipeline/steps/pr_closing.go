@@ -22,6 +22,7 @@ import (
 // are added to its generated appendix. Closure is never inferred from intent,
 // commits, or branch names: closingGrammar neutralizes generated references,
 // except requested GitHub targets in author narrative (closingKeepFor).
+// Recorded evidence is neutralized inside code too (neutralizeEvidence).
 
 const issuesSectionHeading = "## Issues"
 
@@ -211,18 +212,7 @@ func closingKeepFor(sctx *pipeline.StepContext) closingKeep {
 // GitHub ignores a reference in code and the line would only look like it
 // closes the issue.
 func neutralizeGitHubClosingReferences(s string, keep closingKeep) string {
-	rewrite := func(text string) string {
-		return closingReferenceInTextPattern.ReplaceAllStringFunc(text, func(match string) string {
-			m := closingReferenceInTextPattern.FindStringSubmatch(match)
-			if keep != nil && keep(m[2]) {
-				return match
-			}
-			if m[1][0] >= 'a' && m[1][0] <= 'z' {
-				return "refs " + m[2]
-			}
-			return "Refs " + m[2]
-		})
-	}
+	rewrite := func(text string) string { return rewriteGitHubClosingText(text, keep) }
 	lines := strings.Split(s, "\n")
 	var fence markdownFence
 	var htmlCode htmlClosingContext
@@ -233,6 +223,21 @@ func neutralizeGitHubClosingReferences(s string, keep closingKeep) string {
 		lines[i] = rewriteOutsideCode(raw, &htmlCode, rewrite)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// rewriteGitHubClosingText rewrites every closing-keyword reference in s,
+// wherever it sits, to "Refs", except a target keep reports true for.
+func rewriteGitHubClosingText(s string, keep closingKeep) string {
+	return closingReferenceInTextPattern.ReplaceAllStringFunc(s, func(match string) string {
+		m := closingReferenceInTextPattern.FindStringSubmatch(match)
+		if keep != nil && keep(m[2]) {
+			return match
+		}
+		if m[1][0] >= 'a' && m[1][0] <= 'z' {
+			return "refs " + m[2]
+		}
+		return "Refs " + m[2]
+	})
 }
 
 // skipMarkdownCodeLine reports whether raw is a fenced or indented code line.
@@ -588,7 +593,7 @@ func verifyClosingIssuesInBody(body string, sctx *pipeline.StepContext) error {
 // Issues section last, reserving its room up front so body-limit truncation
 // sheds generated evidence rather than a closing reference.
 func assembleDraftPRBody(sctx *pipeline.StepContext, whatChanged, riskLine, testingMD, pipelineMD, evidenceMD string, bodyLimit int, provider scm.Provider) string {
-	evidence := neutralizeAttestationMarkers(nil, provider, evidenceMD)
+	evidence := neutralizeEvidence(provider, evidenceMD)
 	section := joinBlocks(evidence, issuesSection(sctx, ""))
 	reserve := 0
 	if section != "" {

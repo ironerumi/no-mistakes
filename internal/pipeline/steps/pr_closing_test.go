@@ -7,6 +7,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1161,5 +1162,61 @@ func TestNeutralizeKeepsTheRunsOwnClosesTargets(t *testing.T) {
 				t.Fatalf("without --closes every reference must be neutralized: %q", without)
 			}
 		})
+	}
+}
+
+// GitHub parses a squash commit message as plain text, so recorded evidence
+// must not keep a closing phrase even inside code (issue #38). The raw body is
+// scanned the same way; only the author narrative and --closes may close.
+func TestPRStep_NeutralizesClosingPhrasesInRecordedEvidence(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+
+	const log = "Fixes #101\nCloses #102\nResolves owner/repo#103\nfixes `#104`\n```\nCloses #95\n```"
+	const authorCode = "```\nCloses #7\n```"
+	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		payload, err := json.Marshal(prContent{Title: "fix: widget", Body: "## What Changed\n\n- widget\n\n" + authorCode})
+		return &agent.Result{Output: payload}, err
+	}}
+	sctx := newPRTestContext(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.ClosingIssueRefs = []string{"95"}
+	insertCompletedStep(t, sctx, types.StepReview, findingsJSON(t, types.Findings{
+		Items:         []types.Finding{{Severity: types.FindingSeverityWarning, Description: "log says\n" + log}},
+		RiskLevel:     "low",
+		RiskRationale: "log says Fixes #105",
+	}), "")
+	insertCompletedStep(t, sctx, types.StepTest, findingsJSON(t, types.Findings{
+		TestingSummary: "Captured:\n" + log,
+		Tested:         []string{log, "`echo Closes #106`"},
+		Artifacts:      []types.TestArtifact{{Kind: "command-output", Label: "CLI log", Content: log}},
+	}), "")
+
+	content, err := (&PRStep{}).buildPRContent(sctx, "feature", "main", baseSHA, scm.ProviderGitHub, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendix, err := (&PRStep{}).buildPRAppendix(sctx, scm.ProviderGitHub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		body string
+		want []string
+	}{
+		"ordinary body":  {content.Body, []string{"Closes #7", "Closes #95"}},
+		"owned appendix": {appendix, nil},
+	} {
+		if got := closingReferenceInTextPattern.FindAllString(tc.body, -1); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: closing phrases = %q, want %q:\n%s", name, got, tc.want, tc.body)
+		}
+		for _, kept := range []string{"Refs #101", "Refs #102", "Refs owner/repo#103", "Refs #95", "Refs #106"} {
+			if !strings.Contains(tc.body, kept) {
+				t.Errorf("%s: evidence lost %q:\n%s", name, kept, tc.body)
+			}
+		}
+	}
+	if !strings.HasSuffix(content.Body, "## Issues\n\nCloses #95") {
+		t.Errorf("--closes reference missing:\n%s", content.Body)
 	}
 }

@@ -2808,7 +2808,7 @@ func TestPRStep_EvidenceQuotingAnOwnedBodyStaysRestampable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(content.Body, "Closes #95") {
+	if !strings.Contains(content.Body, "Refs #95") {
 		t.Fatalf("quoted evidence was dropped instead of neutralized:\n%s", content.Body)
 	}
 
