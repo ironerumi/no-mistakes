@@ -64,6 +64,9 @@ type pipelineAttestation struct {
 	AllowTestCommandOverride string `json:"allow_test_command_override,omitempty"`
 }
 
+// MarshalJSON breaks raw closing phrases without changing decoded values.
+// The real attestation bypasses evidence rewriting, and its comment can become
+// part of a squash commit message; keep this protection on restamps too.
 func (a pipelineAttestation) MarshalJSON() ([]byte, error) {
 	type wire pipelineAttestation
 	payload, err := json.Marshal(wire(a))
