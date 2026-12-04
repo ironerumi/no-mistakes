@@ -64,6 +64,15 @@ type pipelineAttestation struct {
 	AllowTestCommandOverride string `json:"allow_test_command_override,omitempty"`
 }
 
+func (a pipelineAttestation) MarshalJSON() ([]byte, error) {
+	type wire pipelineAttestation
+	payload, err := json.Marshal(wire(a))
+	if err != nil {
+		return nil, err
+	}
+	return bytes.ReplaceAll(payload, []byte(" "), []byte(`\u0020`)), nil
+}
+
 type pipelineAttestationStep struct {
 	Step   types.StepName   `json:"step"`
 	Status types.StepStatus `json:"status"`
