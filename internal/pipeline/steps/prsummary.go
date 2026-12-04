@@ -64,6 +64,18 @@ type pipelineAttestation struct {
 	AllowTestCommandOverride string `json:"allow_test_command_override,omitempty"`
 }
 
+// MarshalJSON breaks raw closing phrases without changing decoded values.
+// The real attestation bypasses evidence rewriting, and its comment can become
+// part of a squash commit message; keep this protection on restamps too.
+func (a pipelineAttestation) MarshalJSON() ([]byte, error) {
+	type wire pipelineAttestation
+	payload, err := json.Marshal(wire(a))
+	if err != nil {
+		return nil, err
+	}
+	return bytes.ReplaceAll(payload, []byte(" "), []byte(`\u0020`)), nil
+}
+
 type pipelineAttestationStep struct {
 	Step   types.StepName   `json:"step"`
 	Status types.StepStatus `json:"status"`
@@ -151,7 +163,7 @@ func buildPipelineSummaryFor(steps []*db.StepResult, rounds map[string][]*db.Ste
 			// worth holding: it survives any future reordering of this section
 			// and is what the regression asserts. The real attestation is
 			// emitted separately by buildPipelineAttestation and is untouched.
-			detailBlocks = append(detailBlocks, neutralizeAttestationMarkers(nil, provider, detail))
+			detailBlocks = append(detailBlocks, neutralizeEvidence(provider, detail))
 		}
 	}
 
@@ -1687,6 +1699,19 @@ func neutralizeAttestationMarkers(sctx *pipeline.StepContext, provider scm.Provi
 	s = neutralizePRControls(s)
 	escaped := escapePRAppendixMarkers(strings.ReplaceAll(s, pipelineAttestationCommentPrefix, escapedPipelineAttestationCommentPrefix))
 	return closingGrammarFor(provider).neutralize(escaped, closingKeepFor(sctx))
+}
+
+// neutralizeEvidence is neutralizeAttestationMarkers for recorded evidence
+// (test logs, command output, review records), which additionally breaks
+// closing references inside code: a squash merge can use the PR body as the
+// commit message, which GitHub parses as plain text. GitLab's grammar already
+// ignores code.
+func neutralizeEvidence(provider scm.Provider, s string) string {
+	s = neutralizeAttestationMarkers(nil, provider, s)
+	if closingGrammarFor(provider).codeAware {
+		s = rewriteGitHubClosingText(s, nil)
+	}
+	return s
 }
 
 func writeStepStatusDetail(b *strings.Builder, sr *db.StepResult, flavor prBodyFlavor) {

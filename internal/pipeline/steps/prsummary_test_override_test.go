@@ -226,6 +226,60 @@ func TestRebindPipelineAttestation_OverlaysCurrentAllowOptIn(t *testing.T) {
 	}
 }
 
+func TestPipelineAttestation_ClosingPhrasesStayInert(t *testing.T) {
+	t.Parallel()
+	phrases := []string{
+		"Fixes #101", "Closes #102", "Resolves owner/repo#103",
+		"Fixes https://github.com/owner/repo/issues/104",
+		"Implements issues group/project#105",
+	}
+	reason := "configured command grep '" + strings.Join(phrases, "'; grep '") + "' output.txt failed"
+	allow := "approved despite " + strings.Join(phrases, "; ")
+	steps := []*db.StepResult{{ID: "test", StepName: types.StepTest, Status: types.StepStatusCompleted, OverrideReason: &reason}}
+	policy := pipelineAttestationPolicy{AllowTestCommandOverride: allow}
+	type legacyWire pipelineAttestation
+	legacy, err := json.Marshal(legacyWire(newPipelineAttestation(steps, nil, testPipelineHeadSHA, policy)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	author := "Author text: Closes #999\n\n"
+	legacyBody := author + pipelineAttestationCommentPrefix + string(legacy) + pipelineAttestationCommentClosingToken
+	for _, mode := range []string{"initial", "retained-steps", "replaced-steps"} {
+		t.Run(mode, func(t *testing.T) {
+			var body string
+			wantHead := testPipelineHeadSHA
+			if mode == "initial" {
+				body, _ = buildPipelineSummaryFor(steps, nil, wantHead, scm.ProviderGitHub, policy)
+				body = author + body
+			} else {
+				wantHead = strings.Repeat("cd", 20)
+				var replacement []*db.StepResult
+				if mode == "replaced-steps" {
+					replacement = steps
+				}
+				var ok bool
+				body, ok = rebindPipelineAttestationWithSteps(legacyBody, wantHead, replacement, policy)
+				if !ok {
+					t.Fatal("restamp refused valid legacy attestation")
+				}
+			}
+			body = neutralizePRControls(body)
+			for _, phrase := range phrases {
+				if strings.Contains(body, phrase) {
+					t.Fatalf("published body retains active closing phrase %q: %s", phrase, body)
+				}
+			}
+			if !strings.HasPrefix(body, author) {
+				t.Fatal("author closing reference was changed")
+			}
+			got := parsePipelineAttestationForTest(t, body)
+			if got.HeadSHA != wantHead || attestedTestOverrideReason(got) != reason || got.AllowTestCommandOverride != allow {
+				t.Fatalf("attestation JSON changed decoded values: %+v", got)
+			}
+		})
+	}
+}
+
 func attestedTestOverrideReason(att pipelineAttestation) string {
 	for _, item := range att.Steps {
 		if item.Step == types.StepTest {

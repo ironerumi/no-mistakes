@@ -41,10 +41,10 @@ func appendixEvidence(mode string, flavor prBodyFlavor, risk, testing, pipeline 
 func joinAppendixSections(risk, testing, pipeline string, provider scm.Provider) string {
 	var parts []string
 	if strings.TrimSpace(risk) != "" {
-		parts = append(parts, "## Risk Assessment\n\n"+neutralizeAttestationMarkers(nil, provider, risk))
+		parts = append(parts, "## Risk Assessment\n\n"+neutralizeEvidence(provider, risk))
 	}
 	if strings.TrimSpace(testing) != "" {
-		parts = append(parts, neutralizeAttestationMarkers(nil, provider, testing))
+		parts = append(parts, neutralizeEvidence(provider, testing))
 	}
 	if pipeline != "" {
 		parts = append(parts, pipeline)
@@ -70,7 +70,7 @@ func minimalTail(risk, pipelineMD string, provider scm.Provider) string {
 	if rest, ok := strings.CutPrefix(pipelineMD, "## Pipeline\n\n"); ok {
 		intro, _, _ = strings.Cut(rest, "\n\n")
 	}
-	return joinBlocks(oneLineRisk(neutralizeAttestationMarkers(nil, provider, risk)), intro, carriedAttestation(pipelineMD))
+	return joinBlocks(oneLineRisk(neutralizeEvidence(provider, risk)), intro, carriedAttestation(pipelineMD))
 }
 
 func oneLineRisk(risk string) string {

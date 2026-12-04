@@ -1210,8 +1210,8 @@ func appendGeneratedSectionsToCleanBody(sctx *pipeline.StepContext, body, riskLi
 // counts exactly the same.
 func appendGeneratedSectionsToCleanBodyWithinLimit(sctx *pipeline.StepContext, body, riskLine, testingMD, pipelineMD string, maxBytes int, provider scm.Provider) string {
 	body = neutralizeAttestationMarkers(sctx, provider, body)
-	riskLine = neutralizeAttestationMarkers(nil, provider, riskLine)
-	testingMD = neutralizeAttestationMarkers(nil, provider, testingMD)
+	riskLine = neutralizeEvidence(provider, riskLine)
+	testingMD = neutralizeEvidence(provider, testingMD)
 	generatedSections := generatedEssentialSections(riskLine, testingMD)
 	prefix := body + generatedSections
 	if pipelineMD == "" {
