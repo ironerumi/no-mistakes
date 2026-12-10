@@ -1520,7 +1520,7 @@ repository_overrides:
 | `nice` | `prepare`, `test`, `lint`, `format` | POSIX niceness adjustment from `0` to `19`; `0` leaves scheduling unchanged |
 
 Test runs the committed command first, then each added command in a separate shell, retaining a failure from either source even when another check succeeds.
-Test still performs its unconditional agent-driven end-user scenarios afterwards.
+Live validation after these checks follows the [Test step contract](/no-mistakes/reference/pipeline-steps/#test).
 Lint runs additional checks after the existing lint duty, including agent-driven lint when `commands.lint` is empty.
 An added check's failure parks the step rather than silently passing; existing explicit approval rules still apply.
 Its finding names that machine-local check and its exit code, and never attributes the failure to the committed command, including when the committed command is empty.

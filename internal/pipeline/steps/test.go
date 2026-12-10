@@ -257,15 +257,27 @@ Previous test findings to address:
 			return nil, err
 		}
 	}
-	runbook := runbookSections + budgetCutGuidanceSection(sctx)
-	fallbackGuidance := `- Never treat "do not run everything" as permission to run nothing: if no existing check drives a scenario, write or improve a focused test, perform manual verification with evidence, or report a warning finding that sufficient targeted evidence is not possible.
-- If sufficient evidence is not possible, report a warning finding explaining what evidence is missing and why the user needs to decide what to do. When the blocker is a host capability or OS permission the agent's own process lacks (for example, the Screen Recording permission macOS requires to capture a native GUI application), name the specific capability or permission and how to grant it so the user can enable it and re-run, instead of retrying blindly or failing opaquely.`
-	if sctx.Run.VerificationPlan != nil {
-		fallbackGuidance = `- Never treat "do not run everything" as permission to run nothing: if no existing check drives a scenario, perform repeatable product verification and retain its artifact, or report the scenario untested with the missing capability and how to provide it.
-- Follow repository testing rules before changing permanent tests. A missing-test finding must name the observable failure, why existing checks and product evidence do not cover it, and the independent expected result.`
+	liveCoverage, err := testLiveCoverageForRun(sctx, baseSHA)
+	if err != nil {
+		return nil, err
 	}
-	evidencePrompt := fmt.Sprintf(
-		`You are validating a code change by driving the product itself. Derive the scenarios this change must satisfy, then run each one against the real running product.
+	ranCommand := slices.ContainsFunc(baselineResults, func(result checkResult) bool { return !result.Local })
+	var findings Findings
+	if liveCoverage.AllNotLive {
+		// Every changed path is marked live: false, so there is no surface to
+		// drive: skip the live-validation turn instead of parking inconclusive.
+		sctx.Log("every changed path is marked live: false in test.path_instructions, skipping live validation")
+		findings = testNotLiveFindings(liveCoverage, ranCommand)
+	} else {
+		runbook := runbookSections + budgetCutGuidanceSection(sctx)
+		fallbackGuidance := `- Never treat "do not run everything" as permission to run nothing: if no existing check drives a scenario, write or improve a focused test, perform manual verification with evidence, or report a warning finding that sufficient targeted evidence is not possible.
+- If sufficient evidence is not possible, report a warning finding explaining what evidence is missing and why the user needs to decide what to do. When the blocker is a host capability or OS permission the agent's own process lacks (for example, the Screen Recording permission macOS requires to capture a native GUI application), name the specific capability or permission and how to grant it so the user can enable it and re-run, instead of retrying blindly or failing opaquely.`
+		if sctx.Run.VerificationPlan != nil {
+			fallbackGuidance = `- Never treat "do not run everything" as permission to run nothing: if no existing check drives a scenario, perform repeatable product verification and retain its artifact, or report the scenario untested with the missing capability and how to provide it.
+- Follow repository testing rules before changing permanent tests. A missing-test finding must name the observable failure, why existing checks and product evidence do not cover it, and the independent expected result.`
+		}
+		evidencePrompt := fmt.Sprintf(
+			`You are validating a code change by driving the product itself. Derive the scenarios this change must satisfy, then run each one against the real running product.
 
 Context:
 - branch: %s
@@ -332,30 +344,31 @@ Rules:
 - Do NOT report passing tests (whether existing or new), test counts, coverage summaries, or other non-actionable information.
 - If every scenario passes and there are no issues, return an empty findings array.
 - Set action to "ask-user" when a test failure seems desired and you question the author's intent of having the test in the first place. Set action to "auto-fix" for objective failures that can be safely fixed. Set action to "no-op" for informational notes.%s%s`,
-		sctx.Run.Branch,
-		baseSHA,
-		sctx.Run.HeadSHA,
-		configuredTestCommand,
-		runbook,
-		max(testAgentTimeout(sctx), testAgentWorkingTimeout(sctx)),
-		evidenceGuidance,
-		fallbackGuidance,
-		reassessHistory,
-		agent.MemoryFilesRule,
-	) + testRepairScopeRules
-	findings, err := runTestAnalyzer(sctx, evidencePrompt)
-	if err != nil {
-		if errors.Is(err, errTestAgentTimeout) {
-			outcome := testAgentTimeoutOutcome(sctx, err, startHead, baselineFindings, baselineSummary, baselineExitCode)
-			outcome.FixSummary = fixSummary
-			return outcome, nil
+			sctx.Run.Branch,
+			baseSHA,
+			sctx.Run.HeadSHA,
+			configuredTestCommand,
+			runbook,
+			max(testAgentTimeout(sctx), testAgentWorkingTimeout(sctx)),
+			evidenceGuidance,
+			fallbackGuidance,
+			reassessHistory,
+			agent.MemoryFilesRule,
+		) + testRepairScopeRules
+		findings, err = runTestAnalyzer(sctx, evidencePrompt)
+		if err != nil {
+			if errors.Is(err, errTestAgentTimeout) {
+				outcome := testAgentTimeoutOutcome(sctx, err, startHead, baselineFindings, baselineSummary, baselineExitCode)
+				outcome.FixSummary = fixSummary
+				return outcome, nil
+			}
+			// Keep a known command failure terminal even when the evidence agent
+			// also crashed. Retrying that step would replay a verdict failure.
+			if baselineExitCode != 0 && sctx.Config.AgentCrashRetries > 0 {
+				return &pipeline.StepOutcome{ExitCode: baselineExitCode}, err
+			}
+			return nil, err
 		}
-		// Keep a known command failure terminal even when the evidence agent
-		// also crashed. Retrying that step would replay a verdict failure.
-		if baselineExitCode != 0 && sctx.Config.AgentCrashRetries > 0 {
-			return &pipeline.StepOutcome{ExitCode: baselineExitCode}, err
-		}
-		return nil, err
 	}
 	if len(tested) > 0 {
 		findings.Tested = append(append([]string{}, tested...), findings.Tested...)

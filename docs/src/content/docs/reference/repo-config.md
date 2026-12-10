@@ -453,7 +453,7 @@ no-mistakes does not guess whether an arbitrary shell string is "too broad" - th
 
 When set, the test step runs this exact command first as the baseline and checks the exit code.
 Machine-local [`repository_overrides.commands`](/no-mistakes/reference/global-config/#machine-local-commands) can add checks and lower its scheduling priority without replacing this command.
-Whether the baseline passes, fails, or is absent, the agent then derives targeted end-user scenarios and drives the product itself under the same targeted-validation contract.
+Whether the baseline passes, fails, or is absent, live validation follows the [Test step contract](/no-mistakes/reference/pipeline-steps/#test), including the trusted [`test.path_instructions[].live: false`](#testpath_instructions) exception.
 A non-zero exit parks the Test step. Approving that gate records an explicit override on the step and on the PR attestation; the [`require-no-mistakes`](/no-mistakes/reference/pipeline-steps/#pipeline-step-attestation) check treats that as non-compliant unless [`test.allow_approve_over_failure`](#testallow_approve_over_failure) is set.
 
 ### commands.lint
@@ -1384,7 +1384,7 @@ Extra live-validation guidance, scoped to the paths a change touches. It is the 
 
 | | |
 | --- | --- |
-| Type | `object[]` with `path` (`string`) and one of `instructions` (`string`, multiline) or `instructions_file` (`string`) |
+| Type | `object[]` with `path` (`string`) and one of `instructions` (`string`, multiline) or `instructions_file` (`string`), or `live: false` alone; `live` is an optional `boolean` |
 | Default | Empty |
 
 ```yaml
@@ -1397,14 +1397,17 @@ test:
         Start the web app with `npm run dev -w apps/web` and drive it in a browser.
     - path: "apps/api/**"
       instructions_file: apps/api/TESTING.md
+    - path: "deploy/systemd/**"
+      live: false
 ```
 
-Each matched rule is injected into the Test repair and evidence prompts after the repository runbook, labeled with its path and the files it matched, in the same block format as `review.path_instructions`.
+Each matched rule with guidance text is injected into the Test repair and evidence prompts after the repository runbook, labeled with its path and the files it matched, in the same block format as `review.path_instructions`.
 
 - **Matching** uses the same glob syntax and duplicate handling as `review.path_instructions`. It runs against the full changed-file list between the base and the current head, and is not filtered by [`ignore_patterns`](#ignore_patterns), so a pushed branch cannot drop a rule by ignoring its path.
 - **Files.** `instructions_file` is read from the pinned trusted default-branch commit with the same rules as [`test.instructions_file`](#testinstructions_file). Every entry's file is read on every Test run, matched or not, so a broken entry fails the first run instead of the first run that touches its path.
 - **Limits.** The limits are those of `review.path_instructions`: at most 32 entries, and at most 16,384 bytes for the rendered section. Inline entries are checked when the config is parsed; file-backed entries are checked again after their files are read, and an overrun fails the Test step.
-- **Validation.** A missing `path`, an invalid glob, an entry with both or neither of `instructions` and `instructions_file`, an `instructions` value that renders empty, or an invalid `instructions_file` path fails when the config is parsed, on whichever copy is parsed.
+- **Not drivable live (`live: false`).** Marks paths whose surface cannot be driven from the worktree: another OS, remote hosts, user-level service managers, external services. When the run changes at least one path and every changed path matches a `live: false` entry, the Test step skips the live-validation turn instead of parking `inconclusive`. It still runs the configured `commands.test` and any machine-local additional checks, records one untested, not-live scenario per matched pattern used to cover a changed path with the reason `covered by commands.test` when the repository command ran (otherwise `not drivable from the worktree`, even if machine-local checks ran), and returns a `go` verdict. Command failures still park the step; skipping live validation adds no verdict finding. When only some changed paths match, live validation runs as usual without suppressing scenarios for the matching paths. A `live: false` entry may omit `instructions` and `instructions_file`; `live: true` is the default and changes nothing. Matching uses the full changed-file list, like the rules above. A skipped turn is not evidence that the surface works, so reserve it for paths a repository covers with a targeted test.
+- **Validation.** A missing `path`, an invalid glob, an entry with both of `instructions` and `instructions_file`, an entry with neither of them and without `live: false`, a `live` value that is not a boolean, an `instructions` value that renders empty, or an invalid `instructions_file` path fails when the config is parsed, on whichever copy is parsed.
 - **Unchanged prompt.** With nothing configured, or nothing matching the change, the Test prompts are exactly what they would be without this setting. The step log names the rules it applied and the rules that matched nothing.
 
 Like `test.instructions`, this field is honored **only from the trusted default-branch copy**, regardless of `allow_repo_commands`, and the global config refuses it.

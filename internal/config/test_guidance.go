@@ -12,13 +12,26 @@ import (
 // TestPathInstruction is one glob-scoped block of live-validation guidance for
 // the Test step. Path follows the same match rules as review.path_instructions
 // (and ignore_patterns). Exactly one of Instructions and InstructionsFile is
-// set: InstructionsFile is a literal repository-relative path the Test step
-// reads from the pinned trusted default-branch commit, never from the pushed
-// worktree.
+// set unless a live: false entry omits both. InstructionsFile is a literal
+// repository-relative path the Test step reads from the pinned trusted
+// default-branch commit, never from the pushed worktree.
+//
+// Live is an optional marker. "live: false" declares that the surface behind
+// Path cannot be driven from the worktree (another OS, remote hosts, user-level
+// service managers, external services). When every changed path in a run
+// matches such an entry the Test step skips the live-validation turn. A
+// live: false entry may omit instructions; "live: true" is the default and
+// changes nothing.
 type TestPathInstruction struct {
 	Path             string `yaml:"path"`
 	Instructions     string `yaml:"instructions"`
 	InstructionsFile string `yaml:"instructions_file"`
+	Live             *bool  `yaml:"live"`
+}
+
+// NotLive reports whether the entry marks its paths as not drivable live.
+func (e TestPathInstruction) NotLive() bool {
+	return e.Live != nil && !*e.Live
 }
 
 // TestPathInstructionsHeading introduces the matched test.path_instructions
@@ -84,8 +97,10 @@ func validateTestGuidance(test TestRaw) error {
 		switch {
 		case hasText && hasFile:
 			return fmt.Errorf("test.path_instructions[%d] sets both instructions and instructions_file (path %q); set one of them", i, path)
+		case !hasText && !hasFile && entry.NotLive():
+			// A bare live: false marker carries no prompt text.
 		case !hasText && !hasFile:
-			return fmt.Errorf("test.path_instructions[%d] needs instructions or instructions_file (path %q)", i, path)
+			return fmt.Errorf("test.path_instructions[%d] needs instructions, instructions_file or live: false (path %q)", i, path)
 		case hasFile:
 			if err := ValidateTrustedFilePath(fmt.Sprintf("test.path_instructions[%d].instructions_file", i), entry.InstructionsFile); err != nil {
 				return err
@@ -111,8 +126,9 @@ func resolveTestPathInstructions(entries []TestPathInstruction) []TestPathInstru
 			Path:             strings.TrimSpace(entry.Path),
 			Instructions:     strings.TrimSpace(entry.Instructions),
 			InstructionsFile: strings.TrimSpace(entry.InstructionsFile),
+			Live:             entry.Live,
 		}
-		if trimmed.Path == "" || (trimmed.InstructionsFile == "" && RenderedInstructions(trimmed.Instructions) == "") {
+		if trimmed.Path == "" || (trimmed.InstructionsFile == "" && RenderedInstructions(trimmed.Instructions) == "" && !trimmed.NotLive()) {
 			continue
 		}
 		out = append(out, trimmed)
@@ -127,7 +143,15 @@ func copyTestPathInstructions(entries []TestPathInstruction) []TestPathInstructi
 	if len(entries) == 0 {
 		return nil
 	}
-	return append([]TestPathInstruction(nil), entries...)
+	out := make([]TestPathInstruction, len(entries))
+	for i, entry := range entries {
+		out[i] = entry
+		if entry.Live != nil {
+			live := *entry.Live
+			out[i].Live = &live
+		}
+	}
+	return out
 }
 
 // maxUnknownTestKeys bounds how many unknown keys one config reports, so a
