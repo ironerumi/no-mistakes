@@ -48,7 +48,7 @@ func TestLoadRepo_TestGuidanceValidationFailsClosed(t *testing.T) {
 		"empty path":       {"test:\n  path_instructions:\n    - path: ' '\n      instructions: x\n", "test.path_instructions[0].path must not be empty"},
 		"bad glob":         {"test:\n  path_instructions:\n    - path: '[a'\n      instructions: x\n", "is not a valid glob"},
 		"bare subtree":     {"test:\n  path_instructions:\n    - path: /**\n      instructions: x\n", "is not a valid glob"},
-		"no content":       {"test:\n  path_instructions:\n    - path: a/**\n", "needs instructions or instructions_file"},
+		"no content":       {"test:\n  path_instructions:\n    - path: a/**\n", "needs instructions, instructions_file or live: false"},
 		"both forms":       {"test:\n  path_instructions:\n    - path: a/**\n      instructions: x\n      instructions_file: a.md\n", "sets both instructions and instructions_file"},
 		"markers only":     {"test:\n  path_instructions:\n    - path: a/**\n      instructions: \"=======\"\n", "left empty once merge-conflict markers are removed"},
 		"entry traversal":  {"test:\n  path_instructions:\n    - path: a/**\n      instructions_file: ../x.md\n", "test.path_instructions[0].instructions_file must not traverse"},
@@ -263,5 +263,50 @@ test:
 	}
 	if len(cfg.Test.PathInstructions) != 1 || cfg.Test.PathInstructions[0].Instructions != "drive the browser" || len(cfg.UnknownTestKeys) != 0 {
 		t.Fatalf("merged rule = %#v, unknown %v", cfg.Test.PathInstructions, cfg.UnknownTestKeys)
+	}
+}
+
+func TestLoadRepo_TestPathInstructionsLiveFalse(t *testing.T) {
+	cfg, err := LoadRepoFromBytes([]byte(`test:
+  path_instructions:
+    - path: deploy/**
+      live: false
+    - path: app/**
+      live: true
+      instructions: Drive the app.
+    - path: svc/**
+      live: false
+      instructions: Read the unit file.
+`))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(cfg.UnknownTestKeys) != 0 {
+		t.Fatalf("live reported unknown: %v", cfg.UnknownTestKeys)
+	}
+	merged := Merge(&GlobalConfig{}, EffectiveRepoConfig(cfg, cfg, false))
+	got := merged.Test.PathInstructions
+	if len(got) != 3 || !got[0].NotLive() || got[1].NotLive() || got[1].Live == nil || !got[2].NotLive() || got[2].Instructions != "Read the unit file." {
+		t.Fatalf("PathInstructions = %#v", got)
+	}
+	// Merging copies the pointer, so a later edit cannot reach the source.
+	*got[0].Live = true
+	if !cfg.Test.PathInstructions[0].NotLive() {
+		t.Fatal("merged entry aliases the parsed config")
+	}
+}
+
+func TestLoadRepo_TestPathInstructionsLiveValidation(t *testing.T) {
+	cases := map[string]struct{ yaml, want string }{
+		"unknown value":  {"test:\n  path_instructions:\n    - path: a/**\n      live: maybe\n", "cannot unmarshal"},
+		"string false":   {"test:\n  path_instructions:\n    - path: a/**\n      live: \"nope\"\n", "cannot unmarshal"},
+		"live true only": {"test:\n  path_instructions:\n    - path: a/**\n      live: true\n", "needs instructions, instructions_file or live: false"},
+		"false and both": {"test:\n  path_instructions:\n    - path: a/**\n      live: false\n      instructions: x\n      instructions_file: a.md\n", "sets both instructions and instructions_file"},
+	}
+	for name, tc := range cases {
+		_, err := LoadRepoFromBytes([]byte(tc.yaml))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to contain %q", name, err, tc.want)
+		}
 	}
 }
