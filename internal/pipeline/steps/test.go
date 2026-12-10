@@ -269,7 +269,7 @@ Previous test findings to address:
 		sctx.Log("every changed path is marked live: false in test.path_instructions, skipping live validation")
 		findings = testNotLiveFindings(liveCoverage, ranCommand)
 	} else {
-		runbook := runbookSections + testNotLivePromptSection(liveCoverage, ranCommand) + budgetCutGuidanceSection(sctx)
+		runbook := runbookSections + budgetCutGuidanceSection(sctx)
 		fallbackGuidance := `- Never treat "do not run everything" as permission to run nothing: if no existing check drives a scenario, write or improve a focused test, perform manual verification with evidence, or report a warning finding that sufficient targeted evidence is not possible.
 - If sufficient evidence is not possible, report a warning finding explaining what evidence is missing and why the user needs to decide what to do. When the blocker is a host capability or OS permission the agent's own process lacks (for example, the Screen Recording permission macOS requires to capture a native GUI application), name the specific capability or permission and how to grant it so the user can enable it and re-run, instead of retrying blindly or failing opaquely.`
 		if sctx.Run.VerificationPlan != nil {

@@ -221,13 +221,3 @@ func testNotLiveFindings(coverage testLiveCoverage, ranCommand bool) Findings {
 		Verdict:        types.TestVerdictGo,
 	}
 }
-
-// testNotLivePromptSection tells the evidence turn which changed paths are not
-// drivable live when only some of the change is. Empty when none is.
-func testNotLivePromptSection(coverage testLiveCoverage, ranCommand bool) string {
-	if len(coverage.NotLive) == 0 || coverage.AllNotLive {
-		return ""
-	}
-	return "\nPaths marked not drivable live (trusted test.path_instructions live: false): " + matchedFilesSummary(coverage.NotLive) +
-		"\nDo not derive or drive scenarios for those paths. Report one untested scenario for them with the reason \"" + testNotLiveReason(ranCommand) + "\". Drive scenarios for every other changed path as usual.\n"
-}

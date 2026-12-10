@@ -130,16 +130,29 @@ func TestTestStep_LiveFalseSkipsLiveTurnWhenEveryPathMatches(t *testing.T) {
 	}
 }
 
-func TestTestStep_LiveFalseMixedChangeStillDrivesTheRest(t *testing.T) {
+func TestTestStep_LiveFalseMixedChangeKeepsNormalPrompts(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, _ := setupGitRepo(t)
 	headSHA := commitExtraFile(t, dir, "app/main.go")
-	_, prompts, calls := runLiveFalseStep(t, dir, baseSHA, headSHA, config.Commands{}, []config.TestPathInstruction{{Path: "feature.txt", Live: boolPtr(false)}})
-	if calls != 1 {
-		t.Fatalf("live turn ran %d time(s), want 1", calls)
-	}
-	if !strings.Contains(prompts[0], "marked not drivable live") || !strings.Contains(prompts[0], "feature.txt") || !strings.Contains(prompts[0], "not drivable from the worktree") {
-		t.Fatalf("mixed prompt lacks the not-live paths:\n%s", prompts[0])
+	for _, fixing := range []bool{false, true} {
+		baseline, _, err := runTestStepPrompts(t, dir, baseSHA, headSHA, fixing, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixed, _, err := runTestStepPrompts(t, dir, baseSHA, headSHA, fixing, func(sctx *pipeline.StepContext) {
+			sctx.Config.Test.PathInstructions = []config.TestPathInstruction{{Path: "feature.txt", Live: boolPtr(false)}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(baseline) == 0 || len(mixed) != len(baseline) {
+			t.Fatalf("fixing=%v: got %d prompts, want %d nonempty baseline prompts", fixing, len(mixed), len(baseline))
+		}
+		for i := range baseline {
+			if mixed[i] != baseline[i] {
+				t.Fatalf("fixing=%v turn %d: a partial live:false match changed the emitted prompt", fixing, i)
+			}
+		}
 	}
 }
 
