@@ -12,9 +12,9 @@ import (
 // TestPathInstruction is one glob-scoped block of live-validation guidance for
 // the Test step. Path follows the same match rules as review.path_instructions
 // (and ignore_patterns). Exactly one of Instructions and InstructionsFile is
-// set: InstructionsFile is a literal repository-relative path the Test step
-// reads from the pinned trusted default-branch commit, never from the pushed
-// worktree.
+// set unless a live: false entry omits both. InstructionsFile is a literal
+// repository-relative path the Test step reads from the pinned trusted
+// default-branch commit, never from the pushed worktree.
 //
 // Live is an optional marker. "live: false" declares that the surface behind
 // Path cannot be driven from the worktree (another OS, remote hosts, user-level
