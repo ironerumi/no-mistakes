@@ -130,6 +130,49 @@ func TestTestStep_LiveFalseSkipsLiveTurnWhenEveryPathMatches(t *testing.T) {
 	}
 }
 
+func TestTestStep_LiveFalseCommandCoverageExcludesLocalChecks(t *testing.T) {
+	t.Parallel()
+	for _, repositoryCommand := range []string{"", "true"} {
+		for _, localCommand := range []string{"exit 0", "exit 9"} {
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				t.Fatal("all matched paths must skip the evidence agent")
+				return nil, nil
+			}}
+			sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: repositoryCommand})
+			sctx.Config.CommandOverrides = map[string]config.CommandOverride{"test": {Additional: []string{localCommand}}}
+			sctx.Config.Test.PathInstructions = []config.TestPathInstruction{{Path: "*.txt", Live: boolPtr(false)}}
+			outcome, err := (&TestStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := types.ParseFindingsJSON(outcome.Findings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReason := "not drivable from the worktree"
+			if repositoryCommand != "" {
+				wantReason = "covered by commands.test"
+			}
+			if len(parsed.Scenarios) != 1 || parsed.Scenarios[0].Reason != wantReason || parsed.Scenarios[0].Live || parsed.Scenarios[0].Result != types.ScenarioResultUntested || parsed.Verdict != types.TestVerdictGo {
+				t.Fatalf("repository=%q local=%q: unexpected scenario evidence: %s", repositoryCommand, localCommand, outcome.Findings)
+			}
+			for _, summary := range []string{parsed.Summary, parsed.TestingSummary} {
+				if !strings.Contains(summary, wantReason) || (repositoryCommand == "" && strings.Contains(summary, "covered by commands.test")) {
+					t.Fatalf("repository=%q local=%q: incorrect attribution: %s", repositoryCommand, localCommand, summary)
+				}
+			}
+			if len(parsed.Tested) == 0 || !strings.Contains(strings.Join(parsed.Tested, "\n"), localCommand) {
+				t.Fatalf("local check missing from tested: %v", parsed.Tested)
+			}
+			wantFailure := localCommand == "exit 9"
+			if outcome.NeedsApproval != wantFailure || (outcome.ExitCode != 0) != wantFailure {
+				t.Fatalf("local=%q: approval=%v exit=%d", localCommand, outcome.NeedsApproval, outcome.ExitCode)
+			}
+		}
+	}
+}
+
 func TestTestStep_LiveFalseMixedChangeKeepsNormalPrompts(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, _ := setupGitRepo(t)

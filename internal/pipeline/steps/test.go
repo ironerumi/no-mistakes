@@ -261,7 +261,7 @@ Previous test findings to address:
 	if err != nil {
 		return nil, err
 	}
-	ranCommand := len(baselineResults) > 0
+	ranCommand := slices.ContainsFunc(baselineResults, func(result checkResult) bool { return !result.Local })
 	var findings Findings
 	if liveCoverage.AllNotLive {
 		// Every changed path is marked live: false, so there is no surface to
