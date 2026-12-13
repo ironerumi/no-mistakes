@@ -593,7 +593,7 @@ func TestReviewPathsAndInstructions_SettlesEverySourceBeforeIgnoring(t *testing.
 			case "repository":
 				cfg.Review.RepositoryPathInstructions = rules
 			}
-			paths, prompt := reviewPathsAndInstructions([]string{"vendor/dep.go", "app.go"}, cfg, nil)
+			paths, prompt, _ := reviewPathsAndInstructions([]string{"vendor/dep.go", "app.go"}, nil, cfg, nil)
 			if len(paths) != 1 || paths[0] != "app.go" {
 				t.Fatalf("reviewable=%v, want [app.go]", paths)
 			}

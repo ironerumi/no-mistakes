@@ -201,19 +201,23 @@ Previous review findings to address:
 
 	// Required instruction-covered paths join the review scope before the empty
 	// scope shortcut, so pushed ignores cannot waive a trusted review obligation.
-	var args []string
+	// The changed set stays rename-free (both sides of a move) because trusted
+	// path instructions match the complete set; rename detection only decides
+	// which of those paths the coverage checklist can skip.
+	diffRange := baseSHA + ".." + sctx.Run.HeadSHA
 	if sctx.Fixing {
-		args = []string{"diff", "--name-only", "-z", "--no-renames", baseSHA}
-	} else {
-		args = []string{"diff", "--name-only", "-z", "--no-renames", baseSHA + ".." + sctx.Run.HeadSHA}
+		diffRange = baseSHA
 	}
-	changedFiles, err := git.Run(ctx, sctx.WorkDir, args...)
+	changedFiles, err := git.Run(ctx, sctx.WorkDir, "diff", "--name-only", "-z", "--no-renames", diffRange)
 	if err != nil {
 		return nil, fmt.Errorf("get changed files: %w", err)
 	}
 	changed := changedPathList(changedFiles)
-
-	reviewable, pathInstructions := reviewPathsAndInstructions(changed, sctx.Config, sctx.Log)
+	exemptions, err := reviewCoverageExemptions(ctx, sctx.WorkDir, diffRange)
+	if err != nil {
+		return nil, fmt.Errorf("detect moved and deleted files: %w", err)
+	}
+	reviewable, pathInstructions, exempted := reviewPathsAndInstructions(changed, exemptions, sctx.Config, sctx.Log, sctx.PreviousFindings, sctx.CarriedFindings)
 	var retained *Findings
 	if sctx.CoverageContinuation != nil {
 		prior, err := retainedCoverageForReview(sctx, baseSHA, reviewTargetSHA, reviewable)
@@ -222,7 +226,9 @@ Previous review findings to address:
 		}
 		retained = &prior
 	}
-	if len(reviewable) == 0 {
+	// A change made only of exempted moves and deletions still gets a review
+	// turn (with an empty checklist): a move can leave a reference dangling.
+	if len(reviewable) == 0 && len(exempted) == 0 {
 		sctx.Log("no changes to review")
 		noChangeFindings := Findings{
 			RiskLevel:     "low",
@@ -382,7 +388,7 @@ Risk assessment (after listing all findings):
 		reviewScope,
 		baseBranch,
 		ignorePatterns,
-		reviewCoverageSection(reviewable),
+		reviewCoverageSection(reviewable)+reviewCoverageExemptionSection(exempted),
 		historySection,
 		pathInstructions,
 		agent.MemoryFilesRule,
@@ -516,6 +522,7 @@ Risk assessment (after listing all findings):
 			return nil, err
 		}
 	}
+	findings.ReviewedPaths = withoutExemptedReviewedPaths(findings.ReviewedPaths, exempted)
 	needsApproval := hasBlockingFindings(findings.Items)
 	if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 		// A clean round certifies the whole head, so it is held to a positive
@@ -542,6 +549,7 @@ Risk assessment (after listing all findings):
 			return nil, err
 		}
 		findings = completed
+		findings.ReviewedPaths = withoutExemptedReviewedPaths(findings.ReviewedPaths, exempted)
 		needsApproval = hasBlockingFindings(findings.Items)
 		if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 			sctx.Log(uncoveredReviewMessage(findings.ReviewedPaths, reviewable))

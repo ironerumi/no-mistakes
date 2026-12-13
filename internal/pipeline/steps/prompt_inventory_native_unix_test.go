@@ -217,8 +217,10 @@ func testPRDraftNativeLargeInventory(t *testing.T, layout string) {
 	if outcome == nil {
 		t.Fatal("native Review returned no coverage outcome")
 	}
-	if len(outcome.ReviewedPaths) != 1226 || len(outcome.ReviewablePaths) != 1226 {
-		t.Fatalf("complete Review coverage changed: got %d reviewed, %d reviewable, want 1226 including both rename anchors", len(outcome.ReviewedPaths), len(outcome.ReviewablePaths))
+	// The pure rename's two sides leave the checklist (no rule claims them)
+	// but must still be named in the prompt's moved/deleted listing.
+	if len(outcome.ReviewedPaths) != 1224 || len(outcome.ReviewablePaths) != 1224 {
+		t.Fatalf("complete Review coverage changed: got %d reviewed, %d reviewable, want 1224 without the pure rename's two sides", len(outcome.ReviewedPaths), len(outcome.ReviewablePaths))
 	}
 	reviewRaw, err := os.ReadFile(reviewRecording)
 	if err != nil {
@@ -233,7 +235,15 @@ func testPRDraftNativeLargeInventory(t *testing.T, layout string) {
 	if !strings.Contains(prompt, "Trusted rule for every generated path.") {
 		t.Fatal("trusted path instruction disappeared")
 	}
-	t.Logf("native Review retains all 1226 paths including both rename anchors; prompt bytes=%d", len(reviewRaw))
+	for _, want := range []string{
+		"- " + coveragePathLine("internal/source's renamed.go") + " (pure rename of base.txt: identical content and mode)\n",
+		"- base.txt (renamed to " + coveragePathLine("internal/source's renamed.go") + ")\n",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("rename anchor missing from the moved/deleted listing: %q", want)
+		}
+	}
+	t.Logf("native Review lists all 1226 paths: 1224 on the checklist, both rename anchors as moved; prompt bytes=%d", len(reviewRaw))
 	if proof := os.Getenv("NM_RETRO_PROOF_DIR"); proof != "" {
 		if err := os.WriteFile(filepath.Join(proof, "review-complete-coverage-prompt.txt"), reviewRaw, 0o600); err != nil {
 			t.Fatal(err)

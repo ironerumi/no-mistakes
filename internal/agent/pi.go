@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
 )
@@ -166,6 +167,7 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 	if res != nil {
 		res.Model = pp.model
 		res.ModelProvider = pp.provider
+		res.Metrics = pp.metrics.metrics()
 	}
 	if err == nil && opts.Session != nil {
 		// Whichever session Pi reports is the one this turn ran in, so record
@@ -192,13 +194,12 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 
 func (p *piParser) failedResult() *Result {
 	res := failedResult(p.usage, p.sessionID)
-	if res == nil && (p.model != "" || p.provider != "") {
+	if res == nil {
 		res = &Result{}
 	}
-	if res != nil {
-		res.Model = p.model
-		res.ModelProvider = p.provider
-	}
+	res.Model = p.model
+	res.ModelProvider = p.provider
+	res.Metrics = p.metrics.metrics()
 	return res
 }
 
@@ -342,6 +343,7 @@ type piParser struct {
 	// and its result is complete even if the process exit is not observed.
 	agentEnded  bool
 	outputTools map[string]string
+	metrics     piMetricsAccumulator
 }
 
 func (p *piParser) parse(ctx context.Context, r io.Reader) error {
@@ -391,11 +393,17 @@ func (p *piParser) handleEvent(event map[string]any) {
 	case "message_end", "turn_end":
 		p.rememberAssistant(event["message"])
 		p.recordAssistantUsage(event["message"])
+		if typ == "message_end" && piIsAssistantMessage(event["message"]) {
+			p.metrics.onAssistantMessageEnd()
+		}
 	case "agent_end":
 		p.agentEnded = true
 		p.rememberAgentEnd(event["messages"])
+	case "tool_execution_start":
+		p.metrics.onToolStart(event, time.Now())
 	case "tool_execution_end":
 		p.rememberOutputTool(event)
+		p.metrics.onToolEnd(event, time.Now())
 	}
 }
 

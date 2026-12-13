@@ -31,7 +31,13 @@ type pathInstructionMatches struct {
 // reviewPathsAndInstructions settles coverage and guidance together. Matching
 // uses the complete diff; only the trusted default branch can exclude a path
 // claimed by a rule. The rendered blocks name exactly their reviewable files.
-func reviewPathsAndInstructions(changed []string, cfg *config.Config, log func(string)) ([]string, string) {
+//
+// A coverage exemption (a deleted path or a pure rename destination) leaves
+// the reviewable set only when no trusted path instruction claims it or its
+// rename partner: a rename pair is one unit for instruction coverage, so a
+// maintainer's rule on either side keeps both sides on the checklist. The
+// exemptions actually applied are returned for the prompt's listing.
+func reviewPathsAndInstructions(changed []string, exemptions []coverageExemption, cfg *config.Config, log func(string), findingsJSON ...string) ([]string, string, []coverageExemption) {
 	sources := cfg.Review.PathInstructionSources()
 	matches := make([]pathInstructionMatches, len(sources))
 	covered := make(map[string]bool)
@@ -43,6 +49,13 @@ func reviewPathsAndInstructions(changed []string, cfg *config.Config, log func(s
 			}
 		}
 	}
+	for _, e := range exemptions {
+		if e.Partner != "" && (covered[e.Path] || covered[e.Partner]) {
+			covered[e.Path] = true
+			covered[e.Partner] = true
+		}
+	}
+	exemptions = withoutAnchoredExemptions(exemptions, findingsJSON...)
 	keep := make(map[string]bool)
 	for _, file := range reviewablePaths(changed, cfg.IgnorePatterns) {
 		keep[file] = true
@@ -51,6 +64,14 @@ func reviewPathsAndInstructions(changed []string, cfg *config.Config, log func(s
 		if covered[file] {
 			keep[file] = true
 		}
+	}
+	var dropped []coverageExemption
+	for _, e := range exemptions {
+		if !keep[e.Path] || covered[e.Path] || (e.Partner != "" && covered[e.Partner]) {
+			continue
+		}
+		delete(keep, e.Path)
+		dropped = append(dropped, e)
 	}
 	var reviewable []string
 	for _, file := range changed {
@@ -77,7 +98,7 @@ func reviewPathsAndInstructions(changed []string, cfg *config.Config, log func(s
 		logPathInstructions(log, source.Label, scoped)
 		instructions += reviewPathInstructionsSection(source.Heading, scoped)
 	}
-	return reviewable, instructions
+	return reviewable, instructions, dropped
 }
 
 // matchPathInstructions selects the trusted rules whose glob matches at least
