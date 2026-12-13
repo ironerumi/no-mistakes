@@ -195,7 +195,6 @@ At entry to every repository gate and every core step from Test through CI, no-m
 ## Test
 
 Runs **targeted** local validation of the change and requested intent, then gathers evidence for that intent.
-Local Test is never a repository-wide regression-suite substitute; broad regression is owned by remote CI and remains mandatory before a PR is ready.
 [`commands.test`](/no-mistakes/reference/repo-config/#commandstest) owns the configuration contract for any explicit baseline command.
 
 **Behavior:**
