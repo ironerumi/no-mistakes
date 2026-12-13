@@ -420,12 +420,14 @@ func TestPiAgent_SchemaRejectedOutputStillReportsUsage(t *testing.T) {
 func TestPiAgent_ExitFailureStillReportsParsedUsage(t *testing.T) {
 	bin := writeFakePi(t, t.TempDir(), `#!/bin/sh
 cat > /dev/null
+printf '%s\n' '{"type":"tool_execution_end","toolCallId":"c1","toolName":"read","durationMs":12}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","model":"reported-model","provider":"reported-provider","content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input":11,"output":7,"cacheRead":9,"cacheWrite":2}}}'
 printf '%s\n' '{"type":"agent_end","messages":[]}'
 exit 1
 `, strings.Join([]string{
 		"@echo off",
 		"more > nul",
+		"echo {\"type\":\"tool_execution_end\",\"toolCallId\":\"c1\",\"toolName\":\"read\",\"durationMs\":12}",
 		"echo {\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"model\":\"reported-model\",\"provider\":\"reported-provider\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}],\"usage\":{\"input\":11,\"output\":7,\"cacheRead\":9,\"cacheWrite\":2}}}",
 		"echo {\"type\":\"agent_end\",\"messages\":[]}",
 		"exit /b 1",
@@ -443,6 +445,10 @@ exit 1
 	}
 	if result.Model != "reported-model" || result.ModelProvider != "reported-provider" {
 		t.Fatalf("exit failure lost served identity: %+v", result)
+	}
+	wantMetrics := InvocationMetrics{ModelRoundtrips: 1, ToolCalls: 1, ToolCategories: ToolCategoryCounts{Read: 1}, SubprocessWaitMS: 12}
+	if result.Metrics == nil || *result.Metrics != wantMetrics {
+		t.Fatalf("exit failure metrics = %+v, want %+v", result.Metrics, wantMetrics)
 	}
 	if result.Usage.InputTokens != 22 || result.Usage.OutputTokens != 7 ||
 		result.Usage.CacheReadTokens != 9 || !result.UsageReported {

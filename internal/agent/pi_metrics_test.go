@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,6 +60,25 @@ func TestPiParser_ToolWithoutDurationUsesReaderClock(t *testing.T) {
 	got := m.metrics()
 	if got.ToolCalls != 1 || got.SubprocessWaitMS != 250 || got.ToolCategories.Wait != 1 {
 		t.Fatalf("metrics = %+v, want one wait call timed at 250ms", *got)
+	}
+}
+
+func TestPiParser_FailedResultRetainsMetricsWithoutUsageOrIdentity(t *testing.T) {
+	p := &piParser{}
+	stream := strings.Join([]string{
+		`{"type":"message_end","message":{"role":"assistant","content":[]}}`,
+		`{"type":"tool_execution_end","toolCallId":"c1","toolName":"edit","durationMs":8}`,
+	}, "\n")
+	if err := p.parse(context.Background(), strings.NewReader(stream)); err != nil {
+		t.Fatal(err)
+	}
+	result := p.failedResult()
+	want := InvocationMetrics{ModelRoundtrips: 1, ToolCalls: 1, ToolCategories: ToolCategoryCounts{Edit: 1}, SubprocessWaitMS: 8}
+	if result == nil || result.Metrics == nil || *result.Metrics != want {
+		t.Fatalf("partial result = %+v, want observed metrics %+v", result, want)
+	}
+	if result.UsageReported {
+		t.Fatal("metrics-only activity must not fabricate token usage")
 	}
 }
 

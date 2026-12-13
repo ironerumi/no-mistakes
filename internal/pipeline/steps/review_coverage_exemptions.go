@@ -3,6 +3,8 @@ package steps
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -41,12 +43,12 @@ func reviewCoverageExemptions(ctx context.Context, dir string, diffRange ...stri
 	if err != nil {
 		return nil, err
 	}
-	return parseCoverageExemptions(string(out))
+	return parseCoverageExemptions(ctx, dir, string(out))
 }
 
 // parseCoverageExemptions reads `git diff --raw -z` records:
 // ":<old mode> <new mode> <old sha> <new sha> <status>\0<path>\0[<path>\0]".
-func parseCoverageExemptions(raw string) ([]coverageExemption, error) {
+func parseCoverageExemptions(ctx context.Context, dir, raw string) ([]coverageExemption, error) {
 	fields := strings.Split(raw, "\x00")
 	if n := len(fields); n > 0 && fields[n-1] == "" {
 		fields = fields[:n-1]
@@ -72,7 +74,25 @@ func parseCoverageExemptions(raw string) ([]coverageExemption, error) {
 			from, to := fields[i+1], fields[i+2]
 			out = append(out, coverageExemption{Path: from, Partner: to, Deleted: true})
 			if status == "R100" && oldMode == newMode {
-				out = append(out, coverageExemption{Path: to, Partner: from})
+				oldBlob, newBlob := header[2], header[3]
+				if strings.Trim(newBlob, "0") == "" {
+					var hashErr error
+					if newMode == "120000" {
+						var target string
+						target, hashErr = os.Readlink(filepath.Join(dir, to))
+						if hashErr == nil {
+							newBlob, hashErr = git.RunWithInput(ctx, dir, target, "hash-object", "--stdin")
+						}
+					} else {
+						newBlob, hashErr = git.Run(ctx, dir, "hash-object", "--", to)
+					}
+					if hashErr != nil {
+						newBlob = ""
+					}
+				}
+				if oldBlob == newBlob {
+					out = append(out, coverageExemption{Path: to, Partner: from})
+				}
 			}
 			i += 3
 		default:

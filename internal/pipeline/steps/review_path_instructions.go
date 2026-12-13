@@ -37,7 +37,7 @@ type pathInstructionMatches struct {
 // rename partner: a rename pair is one unit for instruction coverage, so a
 // maintainer's rule on either side keeps both sides on the checklist. The
 // exemptions actually applied are returned for the prompt's listing.
-func reviewPathsAndInstructions(changed []string, exemptions []coverageExemption, cfg *config.Config, log func(string)) ([]string, string, []coverageExemption) {
+func reviewPathsAndInstructions(changed []string, exemptions []coverageExemption, cfg *config.Config, log func(string), findingsJSON ...string) ([]string, string, []coverageExemption) {
 	sources := cfg.Review.PathInstructionSources()
 	matches := make([]pathInstructionMatches, len(sources))
 	covered := make(map[string]bool)
@@ -49,6 +49,13 @@ func reviewPathsAndInstructions(changed []string, exemptions []coverageExemption
 			}
 		}
 	}
+	for _, e := range exemptions {
+		if e.Partner != "" && (covered[e.Path] || covered[e.Partner]) {
+			covered[e.Path] = true
+			covered[e.Partner] = true
+		}
+	}
+	exemptions = withoutAnchoredExemptions(exemptions, findingsJSON...)
 	keep := make(map[string]bool)
 	for _, file := range reviewablePaths(changed, cfg.IgnorePatterns) {
 		keep[file] = true

@@ -194,13 +194,12 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 
 func (p *piParser) failedResult() *Result {
 	res := failedResult(p.usage, p.sessionID)
-	if res == nil && (p.model != "" || p.provider != "") {
+	if res == nil {
 		res = &Result{}
 	}
-	if res != nil {
-		res.Model = p.model
-		res.ModelProvider = p.provider
-	}
+	res.Model = p.model
+	res.ModelProvider = p.provider
+	res.Metrics = p.metrics.metrics()
 	return res
 }
 

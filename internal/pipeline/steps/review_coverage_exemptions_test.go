@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -107,6 +108,93 @@ func TestReviewPathsAndInstructions_InstructionCoverageKeepsARenamePairReviewabl
 			t.Fatalf("dropped = %+v, want only gone.go", dropped)
 		}
 	})
+}
+
+func TestReviewCoverageExemptions_ReorderedLinesAreNotIdenticalContent(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"committed", "staged", "worktree"} {
+		for _, reordered := range []bool{false, true} {
+			t.Run(state+"/reordered="+fmt.Sprint(reordered), func(t *testing.T) {
+				t.Parallel()
+				dir, _, _ := setupGitRepo(t)
+				original := "one\ntwo\nthree\nfour\nfive\nsix\n"
+				if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte(original), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gitCmd(t, dir, "add", "base.txt")
+				gitCmd(t, dir, "commit", "-qm", "original lines")
+				base := gitCmd(t, dir, "rev-parse", "HEAD")
+				gitCmd(t, dir, "mv", "base.txt", "moved.txt")
+				if reordered {
+					if err := os.WriteFile(filepath.Join(dir, "moved.txt"), []byte("six\nfive\nfour\nthree\ntwo\none\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if state != "worktree" {
+					gitCmd(t, dir, "add", "-A")
+				}
+				diffRange := base
+				if state == "committed" {
+					gitCmd(t, dir, "commit", "-qm", "rename")
+					diffRange += "..HEAD"
+				}
+				if raw := gitCmd(t, dir, "diff", "--raw", "-M", diffRange); !strings.Contains(raw, "R100") {
+					t.Fatalf("fixture must exercise Git's identical similarity score: %s", raw)
+				}
+				got, err := reviewCoverageExemptions(context.Background(), dir, diffRange)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []coverageExemption{{Path: "base.txt", Partner: "moved.txt", Deleted: true}}
+				if !reordered {
+					want = append(want, coverageExemption{Path: "moved.txt", Partner: "base.txt"})
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("exemptions = %+v, want %+v for identical-content-only coverage", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestReviewPathsAndInstructions_RenameInstructionsOverridePushedIgnores(t *testing.T) {
+	t.Parallel()
+	changed := []string{"old/a.go", "new/a.go"}
+	for _, pure := range []bool{false, true} {
+		for _, instructionPath := range changed {
+			for _, trustedIgnore := range []string{"", "old/**", "new/**"} {
+				for _, anchored := range []bool{false, true} {
+					name := fmt.Sprintf("pure=%t/instruction=%s/trustedIgnore=%s/anchored=%t", pure, instructionPath, trustedIgnore, anchored)
+					t.Run(name, func(t *testing.T) {
+						exemptions := []coverageExemption{{Path: changed[0], Partner: changed[1], Deleted: true}}
+						if pure {
+							exemptions = append(exemptions, coverageExemption{Path: changed[1], Partner: changed[0]})
+						}
+						cfg := &config.Config{IgnorePatterns: []string{"old/**", "new/**"}}
+						if trustedIgnore != "" {
+							cfg.TrustedIgnorePatterns = []string{trustedIgnore}
+						}
+						cfg.Review.PathInstructions = []config.PathInstruction{{Path: instructionPath, Instructions: "Check migration compatibility."}}
+						findings := ""
+						if anchored {
+							findings = `{"findings":[{"id":"f1","severity":"warning","file":"old/a.go","description":"Check this move."}]}`
+						}
+						got, _, dropped := reviewPathsAndInstructions(changed, exemptions, cfg, nil, findings)
+						want := changed
+						switch trustedIgnore {
+						case "old/**":
+							want = []string{"new/a.go"}
+						case "new/**":
+							want = []string{"old/a.go"}
+						}
+						if !reflect.DeepEqual(got, want) || len(dropped) != 0 {
+							t.Fatalf("reviewable = %v, dropped = %+v; want %v with no exemptions", got, dropped, want)
+						}
+					})
+				}
+			}
+		}
+	}
 }
 
 func TestWithoutAnchoredExemptions_KeepsFilesAFindingMustBeVerifiedOn(t *testing.T) {

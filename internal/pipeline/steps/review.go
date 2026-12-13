@@ -217,9 +217,7 @@ Previous review findings to address:
 	if err != nil {
 		return nil, fmt.Errorf("detect moved and deleted files: %w", err)
 	}
-	exemptions = withoutAnchoredExemptions(exemptions, sctx.PreviousFindings, sctx.CarriedFindings)
-
-	reviewable, pathInstructions, exempted := reviewPathsAndInstructions(changed, exemptions, sctx.Config, sctx.Log)
+	reviewable, pathInstructions, exempted := reviewPathsAndInstructions(changed, exemptions, sctx.Config, sctx.Log, sctx.PreviousFindings, sctx.CarriedFindings)
 	var retained *Findings
 	if sctx.CoverageContinuation != nil {
 		prior, err := retainedCoverageForReview(sctx, baseSHA, reviewTargetSHA, reviewable)
