@@ -269,6 +269,9 @@ printf '%s\n' '{"type":"agent_end","messages":[]}'
 	if result.Model != "gpt-5.6-luna" || result.ModelProvider != "openai-codex" {
 		t.Fatalf("unexpected model telemetry: model=%q provider=%q", result.Model, result.ModelProvider)
 	}
+	if result.Metrics == nil || result.Metrics.ModelRoundtrips != 1 || result.Metrics.ToolCalls != 0 {
+		t.Fatalf("unexpected invocation metrics: %+v", result.Metrics)
+	}
 	if len(chunks) == 0 {
 		t.Fatal("expected onChunk to receive streaming text")
 	}

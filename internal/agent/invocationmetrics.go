@@ -80,7 +80,9 @@ type InvocationMetrics struct {
 	// messages plus tool calls). It is a live-stream proxy for productive model
 	// round-trips: because codex batches an exec into a single turn and does not
 	// surface internal poll round-trips as items, every counted item is
-	// productive work, not "are-we-there-yet" polling.
+	// productive work, not "are-we-there-yet" polling. pi reports each model
+	// response as an assistant message_end, so there it is the exact count of
+	// model responses (see piMetricsAccumulator).
 	ModelRoundtrips int
 	// ToolCalls counts whole tool invocations (one command_execution item is one
 	// tool call regardless of how many sub-commands it chains).
