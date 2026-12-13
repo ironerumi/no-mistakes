@@ -716,29 +716,42 @@ func TestExecutor_TestNoOpAutoFixRoundIgnoresReportOrder(t *testing.T) {
 	h.finish()
 }
 
-func TestExecutor_TestAutoFixContinuesWhenAFindingChangesAtEqualCount(t *testing.T) {
-	h := startTestFixNoOpHarness(t, 2, noOpFindings(noOpFailure), func(h *testFixNoOpHarness, _ *StepContext) string {
+func TestExecutor_TestNoOpAutoFixRoundParksWhenTheFindingsAreReworded(t *testing.T) {
+	// The evidence turn rewords its findings on every rerun. A round that
+	// moved no commit changed no code, so a reworded finding is not progress.
+	h := startTestFixNoOpHarness(t, 3, noOpFindings(noOpFailure), func(h *testFixNoOpHarness, _ *StepContext) string {
 		return noOpFindings(strings.Replace(noOpFailure, "got 2", fmt.Sprintf("got %d", h.calls+1), 1))
 	})
 	findings := h.waitPark()
-	if h.calls != 3 {
-		t.Fatalf("step ran %d times, want 3: a changed finding must keep the automatic loop going until its budget", h.calls)
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times, want 2: a zero-diff round must stop the automatic loop however its findings are worded", h.calls)
 	}
-	if len(findings.Items) != 1 || findings.Items[0].ActionOrDefault() != types.ActionAutoFix {
-		t.Fatalf("budget-exhausted gate must keep the finding's own action: %+v", findings.Items)
+	assertAllAskUser(t, findings, 1)
+	h.finish()
+}
+
+func TestExecutor_TestNoOpAutoFixRoundParksWhenADeferredFindingChanges(t *testing.T) {
+	h := startTestFixNoOpHarness(t, 3, noOpFindings(noOpFailure, noOpDeferred), func(h *testFixNoOpHarness, _ *StepContext) string {
+		return noOpFindings(noOpFailure, strings.Replace(noOpDeferred, "reachable", fmt.Sprintf("reachable (round %d)", h.calls), 1))
+	})
+	h.waitPark()
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times, want 2: a changed deferred finding is not a code change", h.calls)
 	}
 	h.finish()
 }
 
-func TestExecutor_TestAutoFixContinuesWhenADeferredFindingChanges(t *testing.T) {
-	h := startTestFixNoOpHarness(t, 2, noOpFindings(noOpFailure, noOpDeferred), func(h *testFixNoOpHarness, _ *StepContext) string {
-		return noOpFindings(noOpFailure, strings.Replace(noOpDeferred, "reachable", fmt.Sprintf("reachable (round %d)", h.calls), 1))
+func TestExecutor_TestZeroDiffRoundThatClearsTheFindingsCompletes(t *testing.T) {
+	// A rerun can pass without a code change (a flaky failure, an environment
+	// the fixer repaired outside the worktree). Zero diff only stops a loop
+	// that would otherwise continue; it never parks a clean step.
+	h := startTestFixNoOpHarness(t, 3, noOpFindings(noOpFailure), func(*testFixNoOpHarness, *StepContext) string {
+		return ""
 	})
-	h.waitPark()
-	if h.calls != 3 {
-		t.Fatalf("step ran %d times, want 3: a changed deferred finding is a changed finding set", h.calls)
+	waitExecutorDone(t, h.done)
+	if h.calls != 2 {
+		t.Fatalf("step ran %d times, want 2", h.calls)
 	}
-	h.finish()
 }
 
 func TestExecutor_TestAutoFixContinuesAfterAFixerSelfCommit(t *testing.T) {

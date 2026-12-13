@@ -94,6 +94,10 @@ type StepContext struct {
 	// prompt and the PR step's publisher - names the same directory. Empty only
 	// in embeddings that never gather evidence.
 	EvidenceDir string
+	// StepLogPath is this step's complete log file, which holds a configured
+	// command's full output even when the prompt carries only a bounded
+	// projection of it. Empty when the step is not run by the executor.
+	StepLogPath string
 	Env         []string // extra environment variables for subprocesses (used in tests)
 	// UserIntent is a short, possibly-empty summary of what the change author
 	// was trying to accomplish. It's surfaced in step prompts so agents have

@@ -239,6 +239,10 @@ func TestClassifyTransient_Negative(t *testing.T) {
 			name:   "quota exhausted",
 			errMsg: `provider error: quota_exhausted`,
 		},
+		{
+			name:   "codex usage limit",
+			errMsg: `codex failed: HTTP 429: Your usage limit has been reached. Try again later.`,
+		},
 	}
 
 	for _, tc := range cases {

@@ -302,20 +302,52 @@ func TestRepositoryCommand_DeclaresOverridesForEveryCommand(t *testing.T) {
 	}
 }
 
-func TestLintStep_AddedChecksDoNotReplaceAgentOnlyLint(t *testing.T) {
+func TestLintStep_AddedChecksStandInForAgentOnlyLint(t *testing.T) {
 	t.Parallel()
-	dir, base, head := setupGitRepo(t)
-	ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
-		return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"clean"}`)}, nil
-	}}
-	sctx := newTestContext(t, ag, dir, base, head, config.Commands{})
-	sctx.Config.CommandOverrides = map[string]config.CommandOverride{"lint": {Additional: []string{"exit 9"}}}
-	outcome, err := (&LintStep{}).Execute(sctx)
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name     string
+		check    string
+		approval bool
+		exitCode int
+	}{
+		{name: "passing", check: "exit 0"},
+		{name: "failing", check: "exit 9", approval: true, exitCode: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, base, head := setupGitRepo(t)
+			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"clean"}`)}, nil
+			}}
+			sctx := newTestContext(t, ag, dir, base, head, config.Commands{})
+			sctx.Config.CommandOverrides = map[string]config.CommandOverride{"lint": {Additional: []string{tc.check}}}
+			outcome, err := (&LintStep{}).Execute(sctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ag.calls) != 0 {
+				t.Fatalf("machine-local lint checks are the configured lint; the agent discovery pass ran %d times", len(ag.calls))
+			}
+			if outcome.NeedsApproval != tc.approval || outcome.AutoFixable != tc.approval || outcome.ExitCode != tc.exitCode {
+				t.Fatalf("outcome = %+v, want approval=%v exit=%d", outcome, tc.approval, tc.exitCode)
+			}
+		})
 	}
-	if len(ag.calls) != 1 || !outcome.NeedsApproval || outcome.ExitCode != 9 {
-		t.Fatalf("agent duty or local failure lost: calls=%d outcome=%+v", len(ag.calls), outcome)
+}
+
+func TestAgentDrivenLint_CountsMachineLocalChecksAsConfigured(t *testing.T) {
+	t.Parallel()
+	if !agentDrivenLint(&config.Config{}) {
+		t.Fatal("no lint check configured must leave lint to the agent")
+	}
+	if agentDrivenLint(&config.Config{Commands: config.Commands{Lint: "make lint"}}) {
+		t.Fatal("commands.lint is a configured lint check")
+	}
+	if agentDrivenLint(&config.Config{CommandOverrides: map[string]config.CommandOverride{"lint": {Additional: []string{"golangci-lint run"}}}}) {
+		t.Fatal("machine-local additional lint checks must count as configured lint, so the combined document pass and the lint step skip agent lint")
+	}
+	if !agentDrivenLint(&config.Config{CommandOverrides: map[string]config.CommandOverride{"test": {Additional: []string{"go test ./..."}}}}) {
+		t.Fatal("additional test checks are not lint")
 	}
 }
 
