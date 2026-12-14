@@ -189,6 +189,7 @@ func TestFallbackQuotaSwitchRecognizesEveryExistingQuotaShape(t *testing.T) {
 		"insufficient quota":       errors.New("codex failed: insufficient quota"),
 		"exceeded current quota":   errors.New("codex failed: You exceeded your current quota, please check your plan and billing details"),
 		"quota exhausted":          errors.New("grok failed: quota exhausted"),
+		"codex usage limit":        errors.New("codex failed: Your usage limit has been reached. Try again later."),
 		"claude usage limit event": &claudeAPIError{Status: 429, usageLimitReached: true, Message: "rate limited"},
 	} {
 		t.Run(name, func(t *testing.T) {

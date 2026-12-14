@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
@@ -74,7 +75,7 @@ func (s *LintStep) executeRepositoryLint(sctx *pipeline.StepContext) (*pipeline.
 	}
 	lintCmd := sctx.Config.Commands.Lint
 
-	if lintCmd == "" {
+	if agentDrivenLint(sctx.Config) {
 		// The combined document+lint housekeeping pass already performed the
 		// agent-driven lint duty for this round; consume its result instead
 		// of paying a second cold agent invocation. Fix rounds and any round
@@ -203,6 +204,14 @@ Previous lint findings to address:
 		fixSummary = summary
 	}
 
+	// With commands.lint empty, machine-local additional lint checks are the
+	// configured lint: Execute runs them next, so the agent-driven discovery
+	// pass above is skipped rather than run as a second, slower lint gate.
+	if lintCmd == "" {
+		sctx.Log("no lint command configured; machine-local lint checks stand in for it")
+		return &pipeline.StepOutcome{FixSummary: fixSummary}, nil
+	}
+
 	// Run configured lint command after the run-scoped dependency preparation.
 	if err := ensurePrepared(sctx, s.Name()); err != nil {
 		return nil, fmt.Errorf("prepare lint dependencies: %w", err)
@@ -255,4 +264,12 @@ func lintOutcomeFromHousekeeping(sctx *pipeline.StepContext, stash pipeline.Hous
 		Findings:      stash.FindingsJSON,
 		FixSummary:    stash.Summary,
 	}, nil
+}
+
+// agentDrivenLint reports whether no deterministic lint check is configured,
+// so the agent must discover and run the repository's linters itself.
+// Machine-local commands.lint.additional checks count as configured lint:
+// once they pass, an agent pass would only repeat a gate that already ran.
+func agentDrivenLint(cfg *config.Config) bool {
+	return cfg.Commands.Lint == "" && len(cfg.CommandOverrides["lint"].Additional) == 0
 }

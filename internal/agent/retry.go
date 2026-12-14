@@ -238,6 +238,9 @@ var terminalNeedles = []struct {
 	{"quota_exceeded", "quota exceeded"},
 	{"quota exhausted", "quota exhausted"},
 	{"quota_exhausted", "quota exhausted"},
+	// Codex reports a spent plan allowance as plain text, often beside an
+	// HTTP 429 that the transient status pattern would otherwise retry.
+	{"usage limit has been reached", "usage limit reached"},
 }
 
 // classifyTransient reports whether an error message looks like a transient
@@ -321,7 +324,7 @@ func isTerminalRetryError(msg string) bool {
 // IsQuotaExhaustionError reports whether an error is a recognised
 // subscription-quota exhaustion: the same terminal needle set the retry
 // layer has always classified (free usage limit, insufficient quota, quota
-// exceeded/exhausted) plus claude's typed usage-limit response. Only these
+// exceeded/exhausted, usage limit has been reached) plus claude's typed usage-limit response. Only these
 // concrete shapes may trigger the quota-aware mid-run switch - transient
 // overload, unavailability, and parse failures never do.
 func IsQuotaExhaustionError(err error) bool {

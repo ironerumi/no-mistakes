@@ -1531,6 +1531,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		Sessions:             e.sessions,
 		Shared:               e.shared,
 		EvidenceDir:          e.runEvidenceDir(run.ID),
+		StepLogPath:          logPath,
 		DeliveryRetry:        e.deliveryRetry,
 		Fixing:               state.fixing,
 		SkipFixExecution:     state.skipFixExecution,
@@ -1643,17 +1644,17 @@ rounds:
 		}
 		reviewStartingHeadSHA := run.HeadSHA
 		sctx.ReviewStartingHeadSHA = reviewStartingHeadSHA
-		// An automatic Test fix round that moves no commit and leaves every
-		// actionable finding as it was cannot be helped by another automatic
-		// round. The worktree HEAD itself is compared, not the fix summary: a
-		// fixer may commit its own work, which the summary does not report.
-		// Unreadable HEAD leaves the loop as it was.
+		// An automatic Test fix round that moves no commit changed no code, so
+		// another automatic round cannot be helped by it. The findings are not
+		// compared: the evidence agent rewords them on every rerun, so a
+		// prose comparison kept zero-diff rounds looping to the budget. The
+		// worktree HEAD itself is compared, not the fix summary: a fixer may
+		// commit its own work, which the summary does not report. Unreadable
+		// HEAD leaves the loop as it was.
 		testFixBaseHead := ""
-		testFixBaseSelected, testFixBaseDeferred := "", ""
 		if stepName == types.StepTest && sctx.Fixing && sctx.AutoFixRound {
 			if head, headErr := git.HeadSHA(ctx, workDir); headErr == nil {
 				testFixBaseHead = head
-				testFixBaseSelected, testFixBaseDeferred = sctx.PreviousFindings, sctx.DeferredFindings
 			}
 		}
 		outcome, err := e.executeWithCrashRetry(step, sctx, &crashRetriesRemaining)
@@ -1758,7 +1759,7 @@ rounds:
 		}
 
 		testFixNoOp := false
-		if testFixBaseHead != "" && sameActionableFindings(testFixBaseSelected, testFixBaseDeferred, effectiveFindings) {
+		if testFixBaseHead != "" && autoFixableFindingsJSON(effectiveFindings) != "" {
 			if head, headErr := git.HeadSHA(ctx, workDir); headErr == nil && head == testFixBaseHead {
 				if parked, convErr := askUserFindingsJSON(effectiveFindings); convErr == nil {
 					testFixNoOp = true

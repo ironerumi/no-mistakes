@@ -1062,7 +1062,7 @@ Global-only, for the same reason `test.evidence`'s local storage fields are: it 
 
 Maximum follow-up auto-fix attempts per step. Set a step to `0` to disable the follow-up auto-fix loop, so findings require manual approval.
 The document step attempts documentation fixes during its initial pass, so unresolved documentation findings pause for approval instead of using an automatic follow-up loop.
-For empty `commands.lint`, the document step's combined housekeeping pass also attempts safe lint fixes, and the lint step consumes its result; unresolved blocking lint findings then pause for approval instead of starting another automatic fix loop.
+Agent-driven lint attempts safe fixes during its initial pass; unresolved blocking findings then pause for approval instead of using this follow-up budget. See the [Lint step reference](/no-mistakes/reference/pipeline-steps/#lint) for when agent-driven lint applies.
 
 |      |          |
 | ---- | -------- |
@@ -1521,7 +1521,7 @@ repository_overrides:
 
 Test runs the committed command first, then each added command in a separate shell, retaining a failure from either source even when another check succeeds.
 Live validation after these checks follows the [Test step contract](/no-mistakes/reference/pipeline-steps/#test).
-Lint runs additional checks after the existing lint duty, including agent-driven lint when `commands.lint` is empty.
+Lint runs additional checks after `commands.lint` when it is set. When `commands.lint` is empty, the additional checks are the configured lint: neither the Lint step nor the combined document+lint pass runs agent-driven lint.
 An added check's failure parks the step rather than silently passing; existing explicit approval rules still apply.
 Its finding names that machine-local check and its exit code, and never attributes the failure to the committed command, including when the committed command is empty.
 `additional` is refused for preparation and formatting, because those commands are not independent check gates.
